@@ -21,7 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sidis405/lakeview-export/internal/lakeview"
+	"github.com/withlakeview/lakeview-export/internal/lakeview"
 )
 
 const stateFile = ".lakeview-export.json"

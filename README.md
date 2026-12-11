@@ -4,7 +4,7 @@ Download your whole Lakeview library to your own disk: every original, the capti
 
 ## Install
 
-Download the archive for your system from the [releases page](https://github.com/sidis405/lakeview-export/releases) (macOS, Linux and Windows, Intel and ARM), check it against `SHA256SUMS`, unpack it and put `lakeview-export` on your `PATH`.
+Download the archive for your system from the [releases page](https://github.com/withlakeview/lakeview-export/releases) (macOS, Linux and Windows, Intel and ARM), check it against `SHA256SUMS`, unpack it and put `lakeview-export` on your `PATH`.
 
 Or, with Go installed: `go install github.com/sidis405/lakeview-export@latest`.
 
