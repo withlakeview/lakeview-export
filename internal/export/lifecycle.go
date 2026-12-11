@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/sidis405/lakeview-export/internal/lakeview"
+	"github.com/withlakeview/lakeview-export/internal/lakeview"
 )
 
 // The export's life on the Lakeview side: start one or resume the saved one, then wait until

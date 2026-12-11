@@ -9,8 +9,8 @@ import (
 	"os"
 	"os/signal"
 
-	"github.com/sidis405/lakeview-export/internal/export"
-	"github.com/sidis405/lakeview-export/internal/lakeview"
+	"github.com/withlakeview/lakeview-export/internal/export"
+	"github.com/withlakeview/lakeview-export/internal/lakeview"
 )
 
 // version is set at release time with -ldflags "-X main.version=<tag>".
