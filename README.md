@@ -1,72 +1,100 @@
 # lakeview-export
 
-Download your whole Lakeview library to your own disk: every original, the captions and other files Lakeview made, and each video's details. Stop it whenever you like and run it again to go on. Every file gets a SHA-256 checksum.
+`lakeview-export` is a command line tool that downloads your whole [Lakeview](https://withlakeview.com) library to your own disk: every original, the files you uploaded, the captions and other files Lakeview made, and each video's details. Stop it whenever you like and run it again to go on where it stopped. Every file gets a SHA-256 checksum, so you can check the copy later.
+
+## Requirements
+
+- macOS, Linux or Windows, on Intel or ARM
+- A Lakeview API token with the `videos:read` and `operations:read` abilities, made in the Lakeview dashboard
+- Go 1.24 or newer, only to install with `go install`
 
 ## Install
 
-Download the archive for your system from the [releases page](https://github.com/withlakeview/lakeview-export/releases) (macOS, Linux and Windows, Intel and ARM), check it against `SHA256SUMS`, unpack it and put `lakeview-export` on your `PATH`.
+Download the archive for your system from the [releases page](https://github.com/withlakeview/lakeview-export/releases), check it against `SHA256SUMS`, unpack it and put `lakeview-export` on your `PATH`. The macOS builds are not notarized: if macOS refuses to open the tool, run `xattr -d com.apple.quarantine lakeview-export` once, or allow it under System Settings > Privacy & Security.
 
-Or, with Go installed: `go install github.com/sidis405/lakeview-export@latest`.
-
-## Use
-
-Make an API token in Lakeview with the `videos:read` and `operations:read` abilities, then:
+Or, with Go installed:
 
 ```sh
-export LAKEVIEW_TOKEN=...
-lakeview-export download --to ~/lakeview-backup
+go install github.com/withlakeview/lakeview-export@latest
 ```
 
-The tool asks Lakeview for an export of the whole library, waits while Lakeview lists the files, then downloads them straight from storage, four at a time. If it stops (Ctrl-C, a dropped connection, a closed laptop), run the same command again: finished files are skipped and a half-downloaded file goes on from where it stopped.
+## Quick start
+
+```sh
+export LAKEVIEW_TOKEN='<your API token>'
+lakeview-export download --to ~/lakeview-backup
+lakeview-export verify ~/lakeview-backup
+```
+
+`download` asks Lakeview for an export of the whole library, waits while Lakeview lists the files, then downloads them straight from storage, four at a time. `verify` reads every file again and compares it with `SHA256SUMS`.
+
+## Guide
+
+### Download
 
 | Flag | |
 |---|---|
 | `--to <folder>` | Where to put the export. Default `lakeview-export`. |
-| `--renditions` | Also download the encoded Renditions. They are large and Lakeview can rebuild them from the original. |
-| `--parallel <n>` | Files downloaded at once. Default 4. |
+| `--renditions` | Also download the encoded renditions. They are large, and Lakeview can rebuild them from the original. |
+| `--parallel <n>` | How many files to download at once. Default 4. |
 | `--new` | Start a new export instead of resuming the saved one, for a library that changed since. Video details are read again; files already downloaded are kept. |
 
-`LAKEVIEW_URL` points the tool at another Lakeview address; the default is `https://withlakeview.com/api`.
+The token is read only from `LAKEVIEW_TOKEN`, never from a flag, so it does not show in the process list. `LAKEVIEW_URL` points the tool at another Lakeview address; the default is `https://withlakeview.com/api`.
 
-## What you get
+### Resume
+
+If the download stops (Ctrl-C, a dropped connection, a closed laptop), run the same command again. Finished files are skipped and a half-downloaded file goes on from where it stopped. Download links expire after an hour; the tool fetches fresh ones by itself.
+
+### What you get
 
 ```
 lakeview-backup/
-  files/            every file, under the name Lakeview stores it
-  metadata/<id>.json each video's details (title, description, fields, ...)
-  export.json       which file belongs to which video, and what kind it is
-  SHA256SUMS        a checksum for every file in files/
+  files/              every file, under the name Lakeview stores it
+  metadata/<id>.json  each video's details (title, description, fields, ...)
+  export.json         which file belongs to which video, and what kind it is
+  SHA256SUMS          a checksum for every file in files/
 ```
 
-The originals and the files you uploaded always come. Captions, transcripts, posters and the other files Lakeview made come too. Download links expire after an hour; the tool fetches fresh ones by itself.
+The originals and the files you uploaded always come. Captions, transcripts, posters and the other files Lakeview made come too.
 
-## Check a copy
+### Check a copy
 
-```sh
-lakeview-export verify ~/lakeview-backup
-```
+`lakeview-export verify <folder>` checks every file against `SHA256SUMS`, for example after moving the copy to another disk. It prints each problem, then a count, and exits 1 if it found any. `sha256sum -c SHA256SUMS` in the folder does the same. While downloading, each file is also compared with the checksum storage keeps, where storage has one (files uploaded in one piece).
 
-reads every file again and compares it with `SHA256SUMS`, for example after moving the copy to another disk. `sha256sum -c SHA256SUMS` in the folder does the same. While downloading, each file is also compared with the checksum storage keeps, where storage has one (files uploaded in one piece).
+## Errors and retries
 
-## Laravel
+- **Calls to the Lakeview API** are tried again after a rate limit (429), a server error (5xx) or a dropped connection, up to 5 times. After a 429 the tool waits the number of seconds in `Retry-After`, or 10 seconds without one.
+- **File downloads from storage** go on from where they stopped after a dropped connection or a storage 5xx, up to 3 times in a row without progress. An expired download link is replaced with a fresh one.
+- **A file whose video was deleted while the export runs**: when storage answers that it is gone, the file is skipped with a line in the output, and the run goes on. The summary at the end counts these.
+- **A saved export that failed, was cancelled or is gone** is replaced with a new export by itself.
 
-Building on Laravel? The Lakeview PHP SDK has its own export downloader.
+A refused token (401 or 403) stops the run with exit code 1: make a new token with both abilities and set `LAKEVIEW_TOKEN` again. Any other error also stops it with exit code 1; most of the time running the same command again resumes it, unless the message says otherwise. A usage mistake, or a missing `LAKEVIEW_TOKEN`, exits with code 2.
+
+## Versioning and support
+
+Releases follow [Semantic Versioning](https://semver.org) and are listed on the [releases page](https://github.com/withlakeview/lakeview-export/releases). `lakeview-export version` prints the version you have; a build made with `go install` prints `dev`.
+
+Report a bug or ask a question in [GitHub issues](https://github.com/withlakeview/lakeview-export/issues). For your Lakeview account, write to support@withlakeview.com.
+
+Building on Laravel? The [Lakeview PHP SDK](https://github.com/withlakeview/lakeview-php-sdk) has its own export downloader.
+
+## Documentation
+
+- Exporting your library: [withlakeview.com/docs/guides/analytics-and-export](https://withlakeview.com/docs/guides/analytics-and-export)
+- API reference: [withlakeview.com/docs/api](https://withlakeview.com/docs/api)
+- All docs: [withlakeview.com/docs](https://withlakeview.com/docs)
 
 ## Development
-
-Nothing runs on GitHub: every check and every release step runs on your machine.
 
 ```sh
 lefthook install   # once per clone
 go test ./...
 ```
 
-**Gate.** `git push` runs the pre-push hook: gofmt, `go vet` and `go test -race`. If they pass and the push lands, the hook posts the `signoff/tests` and `signoff/lint` statuses that main requires before a merge. The working tree must match HEAD, or the push is refused. The verdict is in `signoff-after-push.log` inside the repo's git dir.
+`git push` runs the pre-push hook: gofmt, `go vet` and `go test -race`. If they pass and the push lands, the hook posts the `signoff/tests` and `signoff/lint` statuses that `main` requires before a merge. The working tree must match `HEAD`, untracked files included, or the push is refused. The verdict is in `signoff-after-push.log` in the repository's git directory.
 
-**Release.** From a clean checkout of main, with `gh` logged in:
+Maintainers release from a clean checkout of `main` with `scripts/release.sh <version>`. It runs the checks, builds the archives and `SHA256SUMS`, and creates the GitHub release and its tag.
 
-```sh
-scripts/release.sh 0.2.0
-```
+## Licence
 
-It runs the checks, builds the macOS, Linux and Windows archives with `SHA256SUMS` (`scripts/build-release.sh <version>` does that step alone, into `dist/`) and creates the GitHub release `v0.2.0` with `gh release create`, which also creates the tag. A version with a suffix such as `0.2.0-rc1` is published as a pre-release.
+This repository has no licence file yet.
