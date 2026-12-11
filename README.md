@@ -97,4 +97,4 @@ Maintainers release from a clean checkout of `main` with `scripts/release.sh <ve
 
 ## Licence
 
-This repository has no licence file yet.
+MIT. See [LICENSE](LICENSE).
