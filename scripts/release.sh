@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Cut a release from this machine: run every check, build the archives and
-# publish them as a GitHub release. Nothing runs on GitHub.
+# publish them as a GitHub release.
 # Usage: scripts/release.sh <version>   e.g. scripts/release.sh 0.1.0 publishes v0.1.0
 #
 # Run it from a clean checkout of main. Nothing is published when a check fails.
