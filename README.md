@@ -91,7 +91,7 @@ lefthook install   # once per clone
 go test ./...
 ```
 
-`git push` runs the pre-push hook: gofmt, `go vet` and `go test -race`. If they pass and the push lands, the hook posts the `signoff/tests` and `signoff/lint` statuses that `main` requires before a merge. The working tree must match `HEAD`, untracked files included, or the push is refused. The verdict is in `signoff-after-push.log` in the repository's git directory.
+Each pull request that is ready for review runs gofmt, `go vet` and `go test -race` on GitHub (`.github/workflows/ci.yml`). `main` requires that check before a merge. `git push` checks only the formatting.
 
 Maintainers release from a clean checkout of `main` with `scripts/release.sh <version>`. It runs the checks, builds the archives and `SHA256SUMS`, and creates the GitHub release and its tag.
 
