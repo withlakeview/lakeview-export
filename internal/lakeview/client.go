@@ -188,6 +188,8 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, idemp
 	}
 }
 
+// decodeExport reads the one JSON:API resource the API answers with. The wait before the next
+// poll and the file list are attributes of it.
 func decodeExport(raw []byte) (Export, error) {
 	var doc struct {
 		Data struct {
@@ -197,26 +199,25 @@ func decodeExport(raw []byte) (Export, error) {
 				Error  *struct {
 					Reason *string `json:"reason"`
 				} `json:"error"`
+				PollAfterSeconds *int      `json:"poll_after_seconds"`
+				Manifest         *Manifest `json:"manifest"`
 			} `json:"attributes"`
 		} `json:"data"`
-		Meta struct {
-			PollAfterSeconds *int      `json:"poll_after_seconds"`
-			Manifest         *Manifest `json:"manifest"`
-		} `json:"meta"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return Export{}, fmt.Errorf("reading the export: %w", err)
 	}
+	attrs := doc.Data.Attributes
 	exp := Export{
 		ID:       doc.Data.ID,
-		Status:   doc.Data.Attributes.Status,
-		Manifest: doc.Meta.Manifest,
+		Status:   attrs.Status,
+		Manifest: attrs.Manifest,
 	}
-	if doc.Meta.PollAfterSeconds != nil {
-		exp.PollAfter = time.Duration(*doc.Meta.PollAfterSeconds) * time.Second
+	if attrs.PollAfterSeconds != nil {
+		exp.PollAfter = time.Duration(*attrs.PollAfterSeconds) * time.Second
 	}
-	if e := doc.Data.Attributes.Error; e != nil && e.Reason != nil {
-		exp.FailReason = *e.Reason
+	if attrs.Error != nil && attrs.Error.Reason != nil {
+		exp.FailReason = *attrs.Error.Reason
 	}
 	return exp, nil
 }

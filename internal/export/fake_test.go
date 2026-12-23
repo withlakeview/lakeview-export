@@ -117,8 +117,11 @@ func (f *fakeLakeview) handle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeLakeview) writeExport(w http.ResponseWriter, id, status string) {
-	meta := map[string]any{"poll_after_seconds": 0, "manifest": nil}
-	attrs := map[string]any{"type": "export", "status": status, "error": nil}
+	attrs := map[string]any{
+		"team_id": "1", "created_by": map[string]any{"type": "api_key", "id": "1"},
+		"type": "export", "status": status, "rollup": map[string]any{"videos": 0, "objects": 0},
+		"error": nil, "poll_after_seconds": 0, "manifest": nil,
+	}
 	if status == "failed" {
 		attrs["error"] = map[string]any{"class": "rejected", "reason": f.failReason}
 	}
@@ -136,8 +139,9 @@ func (f *fakeLakeview) writeExport(w http.ResponseWriter, id, status string) {
 		for _, v := range f.videos {
 			videos = append(videos, map[string]any{"id": v, "title": "Title " + v, "description": nil})
 		}
-		meta["poll_after_seconds"] = nil
-		meta["manifest"] = map[string]any{
+		attrs["rollup"] = map[string]any{"videos": len(f.videos), "objects": len(f.keys)}
+		attrs["poll_after_seconds"] = nil
+		attrs["manifest"] = map[string]any{
 			"export":  map[string]any{"scope": "library", "tiers": []string{"assets"}, "expires_in_seconds": 3600},
 			"counts":  map[string]any{"videos": len(f.videos), "objects": len(f.keys)},
 			"videos":  videos,
@@ -146,7 +150,6 @@ func (f *fakeLakeview) writeExport(w http.ResponseWriter, id, status string) {
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"data": map[string]any{"type": "exports", "id": id, "attributes": attrs},
-		"meta": meta,
 	})
 }
 
