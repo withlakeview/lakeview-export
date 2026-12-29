@@ -18,6 +18,12 @@ var (
 	errGone    = errors.New("storage no longer holds the file")
 )
 
+type storageRefusal int
+
+func (code storageRefusal) Error() string {
+	return fmt.Sprintf("storage refused the file (%d)", code)
+}
+
 // A download that receives nothing for this long is dropped and retried from where it stopped,
 // for a connection left half-open after the laptop slept or changed network.
 var idleTimeout = time.Minute
@@ -84,10 +90,12 @@ func fetchInto(ctx context.Context, signed, part string) (string, error) {
 		return "", errExpired
 	case resp.StatusCode == http.StatusNotFound:
 		return "", errGone
+	case resp.StatusCode == http.StatusUnauthorized:
+		return "", fmt.Errorf("storage answered %d", resp.StatusCode)
 	case resp.StatusCode >= 500:
 		return "", transientError{fmt.Errorf("storage answered %d", resp.StatusCode)}
 	default:
-		return "", fmt.Errorf("storage answered %d", resp.StatusCode)
+		return "", storageRefusal(resp.StatusCode)
 	}
 
 	f, err := os.OpenFile(part, flags, 0o644)
