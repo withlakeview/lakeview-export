@@ -107,6 +107,18 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 		return Summary{}, err
 	}
 	m := exp.Manifest
+	for _, video := range m.Skipped {
+		message := video.Reason
+		switch video.Reason {
+		case "video_archived":
+			message = "renditions not exported, the video is archived"
+		case "no_edition":
+			message = "Lakeview has no processed files for it"
+		case "video_deleted":
+			message = "the video was deleted"
+		}
+		fmt.Fprintf(o.Log, "Video %s %q: %s\n", video.VideoID, video.Title, message)
+	}
 
 	// Keys and ids come from the server. Every one is checked before the first byte is written,
 	// so a bad one can't leave a half-written export behind.

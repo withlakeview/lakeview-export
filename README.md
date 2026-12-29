@@ -43,6 +43,8 @@ The token is read only from `LAKEVIEW_TOKEN`, never from a flag, so it does not 
 
 ### Resume
 
+If Lakeview skips processed files, `download` prints one line per affected video. For example, an archived video has no renditions. Its generated assets are still available if you requested them. The `skipped` list in `export.json` records each video ID, title and reason. These skips do not change the exit code. Running the command again only helps if the video changes.
+
 If the download stops (Ctrl-C, a dropped connection, a closed laptop), run the same command again. Finished files are skipped and a half-downloaded file goes on from where it stopped. Download links expire after an hour; the tool fetches fresh ones by itself.
 
 ### What you get
@@ -51,7 +53,7 @@ If the download stops (Ctrl-C, a dropped connection, a closed laptop), run the s
 lakeview-backup/
   files/              every file, under the name Lakeview stores it
   metadata/<id>.json  each video's details (title, description, fields, ...)
-  export.json         which file belongs to which video, and what kind it is
+  export.json         files by video, file types and reasons for skipped files
   SHA256SUMS          a checksum for every file in files/
 ```
 

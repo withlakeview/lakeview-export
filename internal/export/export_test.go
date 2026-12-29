@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -359,5 +360,29 @@ func TestRunLogsEarlierOmissionsOnFatalError(t *testing.T) {
 	log := o.Log.(*bytes.Buffer).String()
 	if err == nil || !strings.Contains(log, "Title a") || !strings.Contains(log, "410") {
 		t.Fatalf("err=%v log=%s", err, log)
+	}
+}
+
+func TestRunReportsSkippedVideosAndKeepsThemInManifest(t *testing.T) {
+	f := newFakeLakeview(t)
+	o := options(f, t.TempDir())
+	o.Tiers = []string{"assets", "renditions"}
+	for _, reason := range []string{"video_archived", "no_edition", "video_deleted", "future_reason"} {
+		f.addObject(reason, reason+"/source.mp4", "source")
+		f.skipped = append(f.skipped, map[string]string{"video_id": reason, "title": "Title\n", "reason": reason})
+	}
+	summary, err := Run(context.Background(), o)
+	if err != nil || len(summary.Omissions) != 0 || summary.Downloaded != 4 {
+		t.Fatalf("summary=%+v err=%v", summary, err)
+	}
+	log := o.Log.(*bytes.Buffer).String()
+	for _, message := range []string{"renditions not exported, the video is archived", "Lakeview has no processed files for it", "the video was deleted", "future_reason"} {
+		if strings.Count(log, `"Title\n": `+message+"\n") != 1 {
+			t.Errorf("missing %q in %q", message, log)
+		}
+	}
+	var saved struct{ Skipped []map[string]string }
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(o.Dir, "export.json"))), &saved); err != nil || !reflect.DeepEqual(saved.Skipped, f.skipped) {
+		t.Fatalf("saved=%v err=%v", saved, err)
 	}
 }

@@ -24,6 +24,7 @@ type fakeLakeview struct {
 	files      map[string][]byte // object key -> content
 	keys       []string          // manifest order
 	videos     []string
+	skipped    []map[string]string
 	statuses   []string // statuses returned by successive polls; the last one repeats
 	failReason string
 	generation int // bumped on every manifest read; a URL of an older generation gets 403
@@ -157,6 +158,7 @@ func (f *fakeLakeview) writeExport(w http.ResponseWriter, id, status string) {
 			"counts":  map[string]any{"videos": len(f.videos), "objects": len(f.keys)},
 			"videos":  videos,
 			"objects": objects,
+			"skipped": f.skipped,
 		}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
