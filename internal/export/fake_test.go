@@ -36,10 +36,11 @@ type fakeLakeview struct {
 	stallOnce  bool            // the first storage GET sends half the file, then goes quiet
 	dropsLeft  int             // storage GETs that send 3 bytes and then cut the connection
 
-	storageStatus map[string]int
-	videoStatus   map[string]int
-	omitOnRefresh string
-	goneVideos    map[string]bool // Videos that answer 404, deleted after the export was built
+	storageStatus    map[string]int
+	videoStatus      map[string]int
+	omitOnRefresh    string
+	skippedOnRefresh []map[string]string
+	goneVideos       map[string]bool // Videos that answer 404, deleted after the export was built
 	// ignoreRangeStart answers a Range request with the whole file as a 206, as a broken proxy would
 	ignoreRangeStart bool
 
@@ -153,13 +154,18 @@ func (f *fakeLakeview) writeExport(w http.ResponseWriter, id, status string) {
 		}
 		attrs["rollup"] = map[string]any{"videos": len(f.videos), "objects": len(f.keys)}
 		attrs["poll_after_seconds"] = nil
-		attrs["manifest"] = map[string]any{
+		manifest := map[string]any{
 			"export":  map[string]any{"scope": "library", "tiers": []string{"assets"}, "expires_in_seconds": 3600},
 			"counts":  map[string]any{"videos": len(f.videos), "objects": len(f.keys)},
 			"videos":  videos,
 			"objects": objects,
-			"skipped": f.skipped,
 		}
+		if f.generation > 1 && f.skippedOnRefresh != nil {
+			manifest["skipped"] = f.skippedOnRefresh
+		} else if f.skipped != nil {
+			manifest["skipped"] = f.skipped
+		}
+		attrs["manifest"] = manifest
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"data": map[string]any{"type": "exports", "id": id, "attributes": attrs},

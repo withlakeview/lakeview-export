@@ -107,18 +107,9 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 		return Summary{}, err
 	}
 	m := exp.Manifest
-	for _, video := range m.Skipped {
-		message := video.Reason
-		switch video.Reason {
-		case "video_archived":
-			message = "renditions not exported, the video is archived"
-		case "no_edition":
-			message = "Lakeview has no processed files for it"
-		case "video_deleted":
-			message = "the video was deleted"
-		}
-		fmt.Fprintf(o.Log, "Video %s %q: %s\n", video.VideoID, video.Title, message)
-	}
+	urls := newURLSource(o.Client, exp)
+	m.Skipped = urls.skipped
+	logSkipped(o.Log, m.Skipped)
 
 	// Keys and ids come from the server. Every one is checked before the first byte is written,
 	// so a bad one can't leave a half-written export behind.
@@ -140,8 +131,13 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 	if err != nil {
 		return Summary{}, err
 	}
-	summary, err := downloadAll(ctx, o, exp, sums)
+	summary, err := downloadAll(ctx, o, exp, sums, urls)
 	defer summary.logOmissions(o.Log)
+	if len(urls.skipped) > len(m.Skipped) {
+		logSkipped(o.Log, urls.skipped[len(m.Skipped):])
+		m.Skipped = urls.skipped
+		err = errors.Join(err, writeManifest(o.Dir, m))
+	}
 	if err != nil {
 		return summary, err
 	}
@@ -158,12 +154,26 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 	return summary, nil
 }
 
+func logSkipped(log io.Writer, skipped []lakeview.SkippedVideo) {
+	for _, video := range skipped {
+		message := video.Reason
+		switch video.Reason {
+		case "video_archived":
+			message = "renditions not exported, the video is archived"
+		case "no_edition":
+			message = "Lakeview has no processed files for it"
+		case "video_deleted":
+			message = "the video was deleted"
+		}
+		fmt.Fprintf(log, "Video %s %q: %s\n", video.VideoID, video.Title, message)
+	}
+}
+
 // downloadAll runs o.Parallel downloads at once and cancels the others on a fatal error.
-func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sumsFile) (Summary, error) {
+func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sumsFile, urls *urlSource) (Summary, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	urls := newURLSource(o.Client, exp)
 	objects := exp.Manifest.Objects
 	jobs := make(chan lakeview.Object)
 	titles := make(map[string]string, len(exp.Manifest.Videos))
@@ -189,6 +199,7 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 				}
 				mu.Lock()
 				switch {
+				case outcome.refused:
 				case outcome.skipped:
 					summary.Skipped++
 				case outcome.reason != "":

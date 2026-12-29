@@ -43,8 +43,6 @@ The token is read only from `LAKEVIEW_TOKEN`, never from a flag, so it does not 
 
 ### Resume
 
-If Lakeview skips processed files, `download` prints one line per affected video. For example, an archived video has no renditions. Its generated assets are still available if you requested them. The `skipped` list in `export.json` records each video ID, title and reason. These skips do not change the exit code. Running the command again only helps if the video changes.
-
 If the download stops (Ctrl-C, a dropped connection, a closed laptop), run the same command again. Finished files are skipped and a half-downloaded file goes on from where it stopped. Download links expire after an hour; the tool fetches fresh ones by itself.
 
 ### What you get
@@ -64,6 +62,8 @@ The originals and the files you uploaded always come. Captions, transcripts, pos
 `lakeview-export verify <folder>` checks every file against `SHA256SUMS`, for example after moving the copy to another disk. It prints each problem, then a count, and exits 1 if it found any. `sha256sum -c SHA256SUMS` in the folder does the same. While downloading, each file is also compared with the checksum storage keeps, where storage has one (files uploaded in one piece).
 
 ## Errors and retries
+
+If Lakeview skips processed files, `download` prints one line per affected video. For example, an archived video has no renditions. Its generated assets are still available if you requested them. The `skipped` list in `export.json` records each video ID, title and reason. These skips do not change the exit code. Running the command again only helps if the video changes.
 
 - **Calls to the Lakeview API** are tried again after a rate limit (429), a server error (5xx) or a dropped connection, up to 5 times. After a 429 the tool waits the number of seconds in `Retry-After`, or 10 seconds without one.
 - **File downloads from storage** go on from where they stopped after a dropped connection, a timeout (408), a rate limit (429) or a server error (5xx). After 3 retries without progress, the run stops. An expired download link is replaced with a fresh one.

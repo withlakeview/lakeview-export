@@ -57,7 +57,7 @@ type Manifest struct {
 	} `json:"counts"`
 	Videos  []Video        `json:"videos"`
 	Objects []Object       `json:"objects"`
-	Skipped []SkippedVideo `json:"skipped,omitempty"`
+	Skipped []SkippedVideo `json:"skipped"`
 }
 
 type SkippedVideo struct {
