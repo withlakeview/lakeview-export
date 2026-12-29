@@ -237,3 +237,127 @@ func TestRunStartsANewExportWhenTheSavedOneIsGone(t *testing.T) {
 		t.Fatalf("state = %v (%v)", state, err)
 	}
 }
+
+func TestRunContinuesPastRefusedFilesAndRetriesThemNextTime(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.storageStatus = map[string]int{"a/1": 403, "a/2": 410, "a/3": 410}
+	o := options(f, t.TempDir())
+	for key := range f.storageStatus {
+		f.addObject("a", key, "segment")
+		savePart(t, o.Dir, key, "seg")
+	}
+	f.addObject("b", "b/source", "rest")
+	s, err := Run(t.Context(), o)
+	if err != nil || s.Downloaded != 1 || f.polls != 3 || len(s.Omissions) != 3 || !s.HasRefusals() {
+		t.Fatalf("summary=%+v polls=%d err=%v", s, f.polls, err)
+	}
+	for _, item := range s.Omissions {
+		if item.VideoID != "a" || item.Title != "Title a" || f.storageStatus[item.Key] == 0 || item.Deleted || item.Reason == "" || strings.Contains(item.Reason, "secret") {
+			t.Fatalf("unexpected omission: %+v", item)
+		}
+	}
+	log := o.Log.(*bytes.Buffer).String()
+	if strings.Count(log, "Title a") != 1 || !strings.Contains(log, "403") || strings.Count(log, "410") != 1 || strings.Contains(log, "secret") {
+		t.Fatal(log)
+	}
+	if sums := readFile(t, filepath.Join(o.Dir, "SHA256SUMS")); strings.Contains(sums, "files/a/") {
+		t.Fatal(sums)
+	}
+	for key := range f.storageStatus {
+		if got := readFile(t, filepath.Join(o.Dir, "files", key+".part")); got != "seg" {
+			t.Fatalf("%s.part = %q", key, got)
+		}
+	}
+	f.mu.Lock()
+	f.storageStatus = nil
+	f.ranges = nil
+	f.mu.Unlock()
+	s, err = Run(t.Context(), o)
+	if got := strings.Join(f.ranges, ","); got != "bytes=3-,bytes=3-,bytes=3-" {
+		t.Fatalf("resume ranges = %q", got)
+	}
+	if err != nil || s.Downloaded != 3 || s.Skipped != 1 {
+		t.Fatalf("summary=%+v err=%v", s, err)
+	}
+}
+
+func TestRunCountsMissingKeyAsDeleted(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("a", "a/source", "original")
+	f.addObject("b", "b/source", "rest")
+	f.omitOnRefresh = "a/source"
+	f.expireOnce = true
+	o := options(f, t.TempDir())
+	savePart(t, o.Dir, "a/source", "orig")
+	s, err := Run(t.Context(), o)
+	if err != nil || s.Gone != 1 || s.HasRefusals() || s.Downloaded != 1 || !strings.Contains(o.Log.(*bytes.Buffer).String(), "Title a") {
+		t.Fatalf("summary=%+v err=%v log=%s", s, err, o.Log)
+	}
+	if _, err := os.Stat(filepath.Join(o.Dir, "files", "a/source.part")); !os.IsNotExist(err) {
+		t.Fatal("leftover part")
+	}
+}
+
+func TestRunContinuesPastRefusedMetadata(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.videos = []string{"a", "b"}
+	f.videoStatus = map[string]int{"a": 403}
+	o := options(f, t.TempDir())
+	s, err := Run(t.Context(), o)
+	if err != nil || len(s.Omissions) != 1 || s.Omissions[0].Key != "" || s.Omissions[0].VideoID != "a" || !s.HasRefusals() {
+		t.Fatalf("summary=%+v err=%v", s, err)
+	}
+	readFile(t, filepath.Join(o.Dir, "metadata", "b.json"))
+	log := o.Log.(*bytes.Buffer).String()
+	if !strings.Contains(log, "Title a") || !strings.Contains(log, "403") {
+		t.Fatal(log)
+	}
+}
+
+func TestRunStopsOnFatalResponses(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		storage, video int
+		refresh        bool
+	}{
+		{"storage unauthorized", 401, 0, false},
+		{"storage timeout", 408, 0, false},
+		{"storage rate limited", 429, 0, false},
+		{"storage unavailable", 503, 0, false},
+		{"metadata unauthorized", 0, 401, false},
+		{"failed refresh", 403, 0, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFakeLakeview(t)
+			f.addObject("a", "a/source", "original")
+			f.storageStatus = map[string]int{"a/source": test.storage}
+			f.videoStatus = map[string]int{"a": test.video}
+			if test.refresh {
+				f.statuses = []string{"succeeded", "failed"}
+			}
+			if _, err := Run(t.Context(), options(f, t.TempDir())); err == nil {
+				t.Fatal("expected fatal error")
+			}
+			switch test.storage {
+			case 408, 429, 503:
+				if f.storageGets != 4 {
+					t.Fatalf("got %d storage requests, want 4", f.storageGets)
+				}
+			}
+		})
+	}
+}
+
+func TestRunLogsEarlierOmissionsOnFatalError(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("a", "a/source", "original")
+	f.addObject("b", "b/source", "rest")
+	f.storageStatus = map[string]int{"a/source": 410, "b/source": 401}
+	o := options(f, t.TempDir())
+	o.Parallel = 1
+	_, err := Run(t.Context(), o)
+	log := o.Log.(*bytes.Buffer).String()
+	if err == nil || !strings.Contains(log, "Title a") || !strings.Contains(log, "410") {
+		t.Fatalf("err=%v log=%s", err, log)
+	}
+}

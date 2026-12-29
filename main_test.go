@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,5 +76,35 @@ func TestDownloadRefusesAFolderWithoutTo(t *testing.T) {
 
 	if code != 2 || !strings.Contains(errOut.String(), "--to") {
 		t.Fatalf("code=%d stderr=%q", code, errOut.String())
+	}
+}
+
+func TestDownloadReportsOmissions(t *testing.T) {
+	t.Setenv("LAKEVIEW_TOKEN", "token")
+	for _, test := range []struct {
+		name         string
+		status, code int
+		message      string
+	}{
+		{"refused", 403, 1, "rest was downloaded"},
+		{"deleted", 404, 0, "deleted"},
+		{"unauthorized", 401, 1, "Run the same command again to resume"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/exports" {
+					io.WriteString(w, `{"data":{"id":"exp","attributes":{"status":"succeeded","manifest":{"videos":[{"id":"a","title":"My video"}]}}}}`)
+					return
+				}
+				w.WriteHeader(test.status)
+			}))
+			defer server.Close()
+			t.Setenv("LAKEVIEW_URL", server.URL)
+			var log bytes.Buffer
+			code := run([]string{"download", "--to", t.TempDir()}, io.Discard, &log)
+			if code != test.code || !strings.Contains(log.String(), test.message) || (test.status != 401 && strings.Count(log.String(), "My video") != 1) {
+				t.Fatalf("code=%d log=%s", code, &log)
+			}
+		})
 	}
 }

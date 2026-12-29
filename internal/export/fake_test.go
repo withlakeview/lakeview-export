@@ -34,7 +34,11 @@ type fakeLakeview struct {
 	titleTail  string          // appended to every Video title, to show a library that changed
 	stallOnce  bool            // the first storage GET sends half the file, then goes quiet
 	dropsLeft  int             // storage GETs that send 3 bytes and then cut the connection
-	goneVideos map[string]bool // Videos that answer 404, deleted after the export was built
+
+	storageStatus map[string]int
+	videoStatus   map[string]int
+	omitOnRefresh string
+	goneVideos    map[string]bool // Videos that answer 404, deleted after the export was built
 	// ignoreRangeStart answers a Range request with the whole file as a 206, as a broken proxy would
 	ignoreRangeStart bool
 
@@ -106,6 +110,10 @@ func (f *fakeLakeview) handle(w http.ResponseWriter, r *http.Request) {
 		f.writeExport(w, id, status)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/videos/"):
 		id := strings.TrimPrefix(r.URL.Path, "/api/v1/videos/")
+		if code := f.videoStatus[id]; code != 0 {
+			w.WriteHeader(code)
+			return
+		}
 		if f.goneVideos[id] {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -129,6 +137,9 @@ func (f *fakeLakeview) writeExport(w http.ResponseWriter, id, status string) {
 		f.generation++
 		var objects []map[string]any
 		for _, key := range f.keys {
+			if f.generation > 1 && key == f.omitOnRefresh {
+				continue
+			}
 			videoID := strings.SplitN(key, "/", 2)[0]
 			objects = append(objects, map[string]any{
 				"video_id": videoID, "kind": "source", "type": nil, "language": nil, "key": key,
@@ -158,6 +169,10 @@ func (f *fakeLakeview) serveStorage(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/storage/")
 	genStr, key, _ := strings.Cut(rest, "/")
 	gen, _ := strconv.Atoi(genStr)
+	if code := f.storageStatus[key]; code != 0 {
+		w.WriteHeader(code)
+		return
+	}
 	if f.expireOnce && gen == 1 {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte("<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>"))

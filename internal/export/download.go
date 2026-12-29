@@ -77,37 +77,43 @@ func (s *urlSource) refresh(ctx context.Context, seen int) error {
 	return nil
 }
 
-type outcome int
+type outcome struct {
+	skipped bool
+	deleted bool
+	reason  string // empty for a finished file
+}
 
-const (
-	outcomeDownloaded outcome = iota
-	outcomeAlreadyThere
-	// The Video was deleted after the export was built, so nothing is on disk for it.
-	outcomeGone
-)
-
-// downloadObject says whether it fetched the file, found an earlier run's copy, or found the Video deleted.
+// downloadObject resumes a partial download and records the finished file in SHA256SUMS.
 func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsFile, obj lakeview.Object) (outcome, error) {
 	rel := "files/" + obj.Key
 	path, err := localPath(o.Dir, "files", obj.Key)
 	if err != nil {
-		return outcomeDownloaded, err
+		return outcome{}, err
 	}
 	if sums.has(rel) {
 		if _, err := os.Stat(path); err == nil {
-			return outcomeAlreadyThere, nil
+			return outcome{skipped: true}, nil
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return outcomeDownloaded, err
+		return outcome{}, err
 	}
 
 	part := path + ".part"
+	omit := func(reason string, deleted bool) (outcome, error) {
+		// A deleted Video's partial files can never be resumed.
+		if deleted {
+			if err := os.Remove(part); err != nil && !os.IsNotExist(err) {
+				return outcome{}, err
+			}
+		}
+		return outcome{reason: reason, deleted: deleted}, nil
+	}
 	var etag string
 	for refetches, retries := 0, 0; ; {
 		signed, gen := urls.get(obj.Key)
 		if signed == "" {
-			return outcomeDownloaded, fmt.Errorf("%s is no longer in the export", obj.Key)
+			return omit("deleted (file no longer in the export)", true)
 		}
 		before := fileSize(part)
 		etag, err = fetchInto(ctx, signed, part)
@@ -115,45 +121,46 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 			break
 		}
 		if errors.Is(err, errGone) {
-			// The Video was deleted after the export was built; the next export won't list it.
-			fmt.Fprintf(o.Log, "%s was deleted since the export was built; skipped\n", obj.Key)
-			// An earlier interrupted run may have left a partial file, which nothing will ever resume.
-			_ = os.Remove(part)
-			return outcomeGone, nil
+			return omit("deleted", true)
 		}
 		// The caps are for a file that makes no progress. A long download that keeps moving may
 		// drop and outlive its URL many times.
 		if fileSize(part) > before {
 			refetches, retries = 0, 0
 		}
+		var refused storageRefusal
 		switch {
 		case errors.Is(err, errExpired) && refetches < maxRefetchesPerObject:
 			refetches++
 			if err := urls.refresh(ctx, gen); err != nil {
-				return outcomeDownloaded, err
+				return outcome{}, err
 			}
+		case errors.Is(err, errExpired):
+			return omit("storage refused the file even with fresh links (403)", false)
+		case errors.As(err, &refused):
+			return omit(refused.Error(), false)
 		case isTransient(err) && retries < maxRetriesPerObject && ctx.Err() == nil:
 			retries++
 			if err := o.Sleep(ctx, time.Duration(retries)*2*time.Second); err != nil {
-				return outcomeDownloaded, err
+				return outcome{}, err
 			}
 		default:
-			return outcomeDownloaded, fmt.Errorf("%s: %w", obj.Key, err)
+			return outcome{}, fmt.Errorf("%s: %w", obj.Key, err)
 		}
 	}
 
 	sha, sum, err := hashFile(part)
 	if err != nil {
-		return outcomeDownloaded, err
+		return outcome{}, err
 	}
 	if md5ETag.MatchString(etag) && etag != sum {
 		_ = os.Remove(part)
-		return outcomeDownloaded, fmt.Errorf("%s: checksum differs from the one storage holds; the file was removed, run again to fetch it anew", obj.Key)
+		return outcome{}, fmt.Errorf("%s: checksum differs from the one storage holds; the file was removed, run again to fetch it anew", obj.Key)
 	}
 	if err := os.Rename(part, path); err != nil {
-		return outcomeDownloaded, err
+		return outcome{}, err
 	}
-	return outcomeDownloaded, sums.add(rel, sha)
+	return outcome{}, sums.add(rel, sha)
 }
 
 func fileSize(path string) int64 {

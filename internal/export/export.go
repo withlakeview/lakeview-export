@@ -12,13 +12,14 @@ package export
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/withlakeview/lakeview-export/internal/lakeview"
@@ -43,13 +44,47 @@ type Options struct {
 	Sleep func(context.Context, time.Duration) error
 }
 
-// Summary counts the files a run downloaded, the ones an earlier run had already finished, and
-// the ones whose Video was deleted after the export was built.
-type Summary struct{ Downloaded, Skipped, Gone int }
+// Summary counts files and records each missing file or Video's details.
+type Summary struct {
+	Downloaded, Skipped, Gone int
+	Omissions                 []Omission
+}
 
-// Run starts or resumes an export into o.Dir, waits until Lakeview has built it, and downloads
-// every file it lists plus each Video's details. It returns at the first error; running it
-// again goes on from there.
+// Omission describes a file or Video details skipped after a refusal or deletion.
+type Omission struct {
+	VideoID, Title string
+	Key            string // empty for Video details
+	Reason         string
+	Deleted        bool
+}
+
+// HasRefusals reports whether storage or Lakeview refused any files or Video details.
+func (s Summary) HasRefusals() bool {
+	for _, item := range s.Omissions {
+		if !item.Deleted {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Summary) logOmissions(w io.Writer) {
+	reasons := make(map[string][]string)
+	for _, item := range s.Omissions {
+		if !slices.Contains(reasons[item.VideoID], item.Reason) {
+			reasons[item.VideoID] = append(reasons[item.VideoID], item.Reason)
+		}
+	}
+	for _, item := range s.Omissions {
+		if list := reasons[item.VideoID]; len(list) > 0 {
+			fmt.Fprintf(w, "Video %s %q not fully exported: %s\n", item.VideoID, item.Title, strings.Join(list, ", "))
+			delete(reasons, item.VideoID)
+		}
+	}
+}
+
+// Run starts or resumes an export into o.Dir. It records refusals and deletions
+// in the summary and continues. Other errors stop the run, which can be resumed.
 func Run(ctx context.Context, o Options) (Summary, error) {
 	if o.Parallel < 1 {
 		o.Parallel = 1
@@ -60,7 +95,6 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 	if o.Sleep == nil {
 		o.Sleep = lakeview.Sleep
 	}
-	o.Log = &lockedWriter{w: o.Log} // the download workers all write to it
 	if err := os.MkdirAll(o.Dir, 0o755); err != nil {
 		return Summary{}, err
 	}
@@ -95,13 +129,16 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 		return Summary{}, err
 	}
 	summary, err := downloadAll(ctx, o, exp, sums)
+	defer summary.logOmissions(o.Log)
 	if err != nil {
 		return summary, err
 	}
-	if err := writeMetadata(ctx, o, m.Videos, !state.MetadataDone); err != nil {
+	// Any metadata omission keeps MetadataDone false so the next run reads the details again.
+	beforeMetadata := len(summary.Omissions)
+	if err := writeMetadata(ctx, o, m.Videos, !state.MetadataDone, &summary); err != nil {
 		return summary, err
 	}
-	state.MetadataDone = true
+	state.MetadataDone = len(summary.Omissions) == beforeMetadata
 	if err := writeState(o.Dir, state); err != nil {
 		return summary, err
 	}
@@ -109,7 +146,7 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 	return summary, nil
 }
 
-// downloadAll runs o.Parallel downloads at once and stops them all at the first error.
+// downloadAll runs o.Parallel downloads at once and cancels the others on a fatal error.
 func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sumsFile) (Summary, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -117,7 +154,13 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 	urls := newURLSource(o.Client, exp)
 	objects := exp.Manifest.Objects
 	jobs := make(chan lakeview.Object)
-	var downloaded, skipped, gone, finished atomic.Int64
+	titles := make(map[string]string, len(exp.Manifest.Videos))
+	for _, v := range exp.Manifest.Videos {
+		titles[v.ID] = v.Title
+	}
+	var summary Summary
+	var finished int
+	var mu sync.Mutex // protects the summary, progress count and log
 	var firstErr error
 	var errOnce sync.Once
 	var wg sync.WaitGroup
@@ -132,15 +175,24 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 					errOnce.Do(func() { firstErr = err; cancel() })
 					continue
 				}
-				switch outcome {
-				case outcomeDownloaded:
-					downloaded.Add(1)
-				case outcomeAlreadyThere:
-					skipped.Add(1)
-				case outcomeGone:
-					gone.Add(1)
+				mu.Lock()
+				switch {
+				case outcome.skipped:
+					summary.Skipped++
+				case outcome.reason != "":
+					if outcome.deleted {
+						summary.Gone++
+					}
+					summary.Omissions = append(summary.Omissions, Omission{
+						VideoID: obj.VideoID, Title: titles[obj.VideoID], Key: obj.Key,
+						Reason: outcome.reason, Deleted: outcome.deleted,
+					})
+				default:
+					summary.Downloaded++
 				}
-				fmt.Fprintf(o.Log, "[%d/%d] %s\n", finished.Add(1), len(objects), obj.Key)
+				finished++
+				fmt.Fprintf(o.Log, "[%d/%d] %s\n", finished, len(objects), obj.Key)
+				mu.Unlock()
 			}
 		}()
 	}
@@ -155,7 +207,6 @@ send:
 	close(jobs)
 	wg.Wait()
 
-	summary := Summary{Downloaded: int(downloaded.Load()), Skipped: int(skipped.Load()), Gone: int(gone.Load())}
 	if firstErr == nil {
 		firstErr = ctx.Err()
 	}
@@ -179,16 +230,22 @@ func writeManifest(dir string, m *lakeview.Manifest) error {
 }
 
 // writeMetadata skips a Video whose file is there from an earlier run, unless refresh is set.
-// A Video deleted since the export was built is left out; the next export won't list it.
-func writeMetadata(ctx context.Context, o Options, videos []lakeview.Video, refresh bool) error {
+// It records deletions and refusals in the summary and continues with the next Video.
+func writeMetadata(ctx context.Context, o Options, videos []lakeview.Video, refresh bool, summary *Summary) error {
 	for _, v := range videos {
 		path, _ := localPath(o.Dir, "metadata", v.ID+".json")
 		if _, err := os.Stat(path); err == nil && !refresh {
 			continue
 		}
 		raw, err := o.Client.GetVideo(ctx, v.ID)
-		if lakeview.IsStatus(err, 404) {
-			fmt.Fprintf(o.Log, "video %s was deleted since the export was built; no details saved\n", v.ID)
+		var apiErr *lakeview.APIError
+		if errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 && apiErr.Status != 401 && apiErr.Status != 429 {
+			item := Omission{VideoID: v.ID, Title: v.Title, Reason: fmt.Sprintf("Lakeview refused video details (%d)", apiErr.Status)}
+			if apiErr.Status == 404 {
+				item.Deleted = true
+				item.Reason = "deleted"
+			}
+			summary.Omissions = append(summary.Omissions, item)
 			continue
 		}
 		if err != nil {
@@ -231,16 +288,4 @@ func localPath(dir, sub, name string) (string, error) {
 		return "", fmt.Errorf("unsafe name %q in the export: it would be written outside %s", name, filepath.Join(dir, sub))
 	}
 	return filepath.Join(dir, sub, rel), nil
-}
-
-// lockedWriter lets the parallel download workers share one Log that need not be safe itself.
-type lockedWriter struct {
-	mu sync.Mutex
-	w  io.Writer
-}
-
-func (l *lockedWriter) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.w.Write(p)
 }

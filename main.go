@@ -98,7 +98,7 @@ func download(args []string, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	_, err := export.Run(ctx, export.Options{
+	summary, err := export.Run(ctx, export.Options{
 		Client:   client,
 		Dir:      *dir,
 		Tiers:    tiers,
@@ -109,6 +109,10 @@ func download(args []string, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "lakeview-export: %v\n", err)
 		fmt.Fprintln(stderr, "Run the same command again to resume.")
+		return 1
+	}
+	if summary.HasRefusals() {
+		fmt.Fprintln(stderr, "Some files or video details were refused. The rest was downloaded. Run the same command again to retry those refusals.")
 		return 1
 	}
 	return 0
