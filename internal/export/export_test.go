@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +101,9 @@ func TestRunDownloadsTheLibraryWithChecksumsAndMetadata(t *testing.T) {
 		t.Fatalf("metadata = %s", got)
 	}
 	manifest := readFile(t, filepath.Join(dir, "export.json"))
+	if !strings.Contains(manifest, `"skipped": []`) {
+		t.Errorf("missing empty skipped list: %s", manifest)
+	}
 	if strings.Contains(manifest, "X-Amz-Signature") || !strings.Contains(manifest, `"key": "vid_b/source.mov"`) {
 		t.Fatalf("export.json must list the objects without their signed URLs:\n%s", manifest)
 	}
@@ -359,5 +363,54 @@ func TestRunLogsEarlierOmissionsOnFatalError(t *testing.T) {
 	log := o.Log.(*bytes.Buffer).String()
 	if err == nil || !strings.Contains(log, "Title a") || !strings.Contains(log, "410") {
 		t.Fatalf("err=%v log=%s", err, log)
+	}
+}
+
+func TestRunReportsSkippedVideosAndKeepsThemInManifest(t *testing.T) {
+	f := newFakeLakeview(t)
+	o := options(f, t.TempDir())
+	o.Tiers = []string{"assets", "renditions"}
+	for _, reason := range []string{"video_archived", "no_edition", "video_deleted", "future_reason"} {
+		f.addObject(reason, reason+"/source.mp4", "source")
+		f.skipped = append(f.skipped, map[string]string{"video_id": reason, "title": "Title\n", "reason": reason})
+	}
+	summary, err := Run(context.Background(), o)
+	if err != nil || len(summary.Omissions) != 0 || summary.Downloaded != 4 {
+		t.Fatalf("summary=%+v err=%v", summary, err)
+	}
+	log := o.Log.(*bytes.Buffer).String()
+	for _, message := range []string{"renditions not exported, the video is archived", "Lakeview has no processed files for it", "the video was deleted", "future_reason"} {
+		if strings.Count(log, `"Title\n": `+message+"\n") != 1 {
+			t.Errorf("missing %q in %q", message, log)
+		}
+	}
+	var saved struct{ Skipped []map[string]string }
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(o.Dir, "export.json"))), &saved); err != nil || !reflect.DeepEqual(saved.Skipped, f.skipped) {
+		t.Fatalf("saved=%v err=%v", saved, err)
+	}
+}
+
+func TestRunReportsVideoArchivedDuringRefresh(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("a", "a/720p.ts", "segment")
+	f.addObject("a", "a/source", "original")
+	f.omitOnRefresh = "a/720p.ts"
+	f.expireOnce = true
+	f.addObject("b", "b/source", "other")
+	f.skipped = []map[string]string{{"video_id": "b", "title": "Title b", "reason": "no_edition"}}
+	f.skippedOnRefresh = append(f.skipped, map[string]string{"video_id": "a", "title": "Title a", "reason": "video_archived"})
+	o := options(f, t.TempDir())
+	o.Tiers = []string{"renditions"}
+	s, err := Run(t.Context(), o)
+	log := o.Log.(*bytes.Buffer).String()
+	if err != nil || s.Gone != 0 || len(s.Omissions) != 0 || s.Downloaded != 2 || s.Skipped != 0 {
+		t.Errorf("summary=%+v err=%v log=%s", s, err, log)
+	}
+	if strings.Count(log, `Video b "Title b":`) != 1 || strings.Count(log, `Video a "Title a": renditions not exported, the video is archived`) != 1 {
+		t.Errorf("summary=%+v err=%v log=%s", s, err, log)
+	}
+	var saved struct{ Skipped []map[string]string }
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(o.Dir, "export.json"))), &saved); err != nil || !reflect.DeepEqual(saved.Skipped, f.skippedOnRefresh) {
+		t.Fatalf("saved=%v err=%v", saved, err)
 	}
 }

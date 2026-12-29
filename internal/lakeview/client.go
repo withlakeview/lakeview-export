@@ -55,8 +55,15 @@ type Manifest struct {
 		Videos  int `json:"videos"`
 		Objects int `json:"objects"`
 	} `json:"counts"`
-	Videos  []Video  `json:"videos"`
-	Objects []Object `json:"objects"`
+	Videos  []Video        `json:"videos"`
+	Objects []Object       `json:"objects"`
+	Skipped []SkippedVideo `json:"skipped"`
+}
+
+type SkippedVideo struct {
+	VideoID string `json:"video_id"`
+	Title   string `json:"title"`
+	Reason  string `json:"reason"`
 }
 
 type Video struct {

@@ -35,28 +35,40 @@ type urlSource struct {
 	client *lakeview.Client
 	id     string
 
-	mu   sync.Mutex
-	gen  int
-	urls map[string]string
+	mu      sync.Mutex
+	gen     int
+	urls    map[string]string
+	refused map[string]bool
+	seen    map[string]bool
+	skipped []lakeview.SkippedVideo
 }
 
 func newURLSource(client *lakeview.Client, exp lakeview.Export) *urlSource {
-	s := &urlSource{client: client, id: exp.ID}
+	s := &urlSource{client: client, id: exp.ID, seen: make(map[string]bool), skipped: []lakeview.SkippedVideo{}}
 	s.set(exp.Manifest)
 	return s
 }
 
 func (s *urlSource) set(m *lakeview.Manifest) {
+	// Only the current read explains missing URLs. Keep every skip for export.json.
+	s.refused = make(map[string]bool, len(m.Skipped))
+	for _, video := range m.Skipped {
+		s.refused[video.VideoID] = true
+		if !s.seen[video.VideoID] {
+			s.seen[video.VideoID] = true
+			s.skipped = append(s.skipped, video)
+		}
+	}
 	s.urls = make(map[string]string, len(m.Objects))
 	for _, obj := range m.Objects {
 		s.urls[obj.Key] = obj.URL
 	}
 }
 
-func (s *urlSource) get(key string) (string, int) {
+func (s *urlSource) get(obj lakeview.Object) (string, int, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.urls[key], s.gen
+	return s.urls[obj.Key], s.gen, s.refused[obj.VideoID]
 }
 
 func (s *urlSource) refresh(ctx context.Context, seen int) error {
@@ -78,7 +90,8 @@ func (s *urlSource) refresh(ctx context.Context, seen int) error {
 }
 
 type outcome struct {
-	skipped bool
+	skipped bool // already there
+	refused bool // left out by Lakeview, which the skipped list reports
 	deleted bool
 	reason  string // empty for a finished file
 }
@@ -111,8 +124,11 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 	}
 	var etag string
 	for refetches, retries := 0, 0; ; {
-		signed, gen := urls.get(obj.Key)
+		signed, gen, refusedVideo := urls.get(obj)
 		if signed == "" {
+			if refusedVideo {
+				return outcome{refused: true}, nil
+			}
 			return omit("deleted (file no longer in the export)", true)
 		}
 		before := fileSize(part)
