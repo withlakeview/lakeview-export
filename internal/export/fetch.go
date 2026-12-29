@@ -92,7 +92,7 @@ func fetchInto(ctx context.Context, signed, part string) (string, error) {
 		return "", errGone
 	case resp.StatusCode == http.StatusUnauthorized:
 		return "", fmt.Errorf("storage answered %d", resp.StatusCode)
-	case resp.StatusCode >= 500:
+	case resp.StatusCode == http.StatusRequestTimeout, resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode >= 500:
 		return "", transientError{fmt.Errorf("storage answered %d", resp.StatusCode)}
 	default:
 		return "", storageRefusal(resp.StatusCode)

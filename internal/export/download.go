@@ -83,6 +83,7 @@ type outcome struct {
 	reason  string // empty for a finished file
 }
 
+// downloadObject resumes a partial download and records the finished file in SHA256SUMS.
 func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsFile, obj lakeview.Object) (outcome, error) {
 	rel := "files/" + obj.Key
 	path, err := localPath(o.Dir, "files", obj.Key)
@@ -100,8 +101,11 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 
 	part := path + ".part"
 	omit := func(reason string, deleted bool) (outcome, error) {
-		if err := os.Remove(part); err != nil && !os.IsNotExist(err) {
-			return outcome{}, err
+		// A deleted Video's partial files can never be resumed.
+		if deleted {
+			if err := os.Remove(part); err != nil && !os.IsNotExist(err) {
+				return outcome{}, err
+			}
 		}
 		return outcome{reason: reason, deleted: deleted}, nil
 	}

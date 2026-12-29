@@ -64,12 +64,12 @@ The originals and the files you uploaded always come. Captions, transcripts, pos
 ## Errors and retries
 
 - **Calls to the Lakeview API** are tried again after a rate limit (429), a server error (5xx) or a dropped connection, up to 5 times. After a 429 the tool waits the number of seconds in `Retry-After`, or 10 seconds without one.
-- **File downloads from storage** go on from where they stopped after a dropped connection or a storage 5xx, up to 3 times in a row without progress. An expired download link is replaced with a fresh one.
-- **Deleted videos** are skipped if storage or Lakeview answers 404 for a file or video, or if a file disappears from the refreshed export.
-- **Refused files and video details** are skipped too. This includes a storage 403 after two fresh links, other storage refusals such as 400 or 410, and a 4xx when reading a video's details (except 401, 404 and 429). The tool removes partial downloads for skipped files and keeps downloading the rest.
+- **File downloads from storage** go on from where they stopped after a dropped connection, a timeout (408), a rate limit (429) or a server error (5xx). After 3 retries without progress, the run stops. An expired download link is replaced with a fresh one.
+- **Deleted videos** are skipped if storage or Lakeview answers 404 for a file or video, or if a file disappears from the refreshed export. The tool removes partial downloads for deleted files.
+- **Refused files and video details** are skipped too. This includes a storage 403 after two fresh links, other storage refusals such as 400 or 410, and a 4xx when reading a video's details (except 401, 404 and 429). The tool keeps each refused file’s `.part` file so the next run can resume it.
 - **A saved export that failed, was cancelled or is gone** is replaced with a new export by itself.
 
-At the end, the tool lists each affected video once with its title and the reasons. Deletions alone leave the exit code at 0. If anything was refused, the tool exits with code 1. Run the same command again to retry the refusals. Finished files are skipped.
+Even if an error stops the run, the tool lists each affected video once with its title and the reasons. Deletions alone leave the exit code at 0. If anything was refused, the tool exits with code 1. Run the same command again to retry the refusals. Finished files are skipped.
 
 A 401 stops the run, as does an error re-reading the export, a disk or checksum error, an unsafe name, or a network or server error that persists after retries. These errors exit with code 1. If Lakeview refuses the token, make a new one with both abilities and set `LAKEVIEW_TOKEN` again. A usage mistake or a missing `LAKEVIEW_TOKEN` exits with code 2.
 

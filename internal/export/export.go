@@ -50,6 +50,7 @@ type Summary struct {
 	Omissions                 []Omission
 }
 
+// Omission describes a file or Video details skipped after a refusal or deletion.
 type Omission struct {
 	VideoID, Title string
 	Key            string // empty for Video details
@@ -57,6 +58,7 @@ type Omission struct {
 	Deleted        bool
 }
 
+// HasRefusals reports whether storage or Lakeview refused any files or Video details.
 func (s Summary) HasRefusals() bool {
 	for _, item := range s.Omissions {
 		if !item.Deleted {
@@ -66,7 +68,7 @@ func (s Summary) HasRefusals() bool {
 	return false
 }
 
-func (s Summary) logOmissions(w io.Writer) {
+func (s *Summary) logOmissions(w io.Writer) {
 	reasons := make(map[string][]string)
 	for _, item := range s.Omissions {
 		if !slices.Contains(reasons[item.VideoID], item.Reason) {
@@ -127,10 +129,11 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 		return Summary{}, err
 	}
 	summary, err := downloadAll(ctx, o, exp, sums)
+	defer summary.logOmissions(o.Log)
 	if err != nil {
 		return summary, err
 	}
-	// A refused refresh may have left an older export's details on disk.
+	// Any metadata omission keeps MetadataDone false so the next run reads the details again.
 	beforeMetadata := len(summary.Omissions)
 	if err := writeMetadata(ctx, o, m.Videos, !state.MetadataDone, &summary); err != nil {
 		return summary, err
@@ -140,7 +143,6 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 		return summary, err
 	}
 	fmt.Fprintf(o.Log, "done: %d downloaded, %d already there, %d deleted since the export was built, %d videos\n", summary.Downloaded, summary.Skipped, summary.Gone, len(m.Videos))
-	summary.logOmissions(o.Log)
 	return summary, nil
 }
 
@@ -228,7 +230,7 @@ func writeManifest(dir string, m *lakeview.Manifest) error {
 }
 
 // writeMetadata skips a Video whose file is there from an earlier run, unless refresh is set.
-// A Video deleted since the export was built is left out; the next export won't list it.
+// It records deletions and refusals in the summary and continues with the next Video.
 func writeMetadata(ctx context.Context, o Options, videos []lakeview.Video, refresh bool, summary *Summary) error {
 	for _, v := range videos {
 		path, _ := localPath(o.Dir, "metadata", v.ID+".json")

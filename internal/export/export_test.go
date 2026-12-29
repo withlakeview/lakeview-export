@@ -264,14 +264,18 @@ func TestRunContinuesPastRefusedFilesAndRetriesThemNextTime(t *testing.T) {
 		t.Fatal(sums)
 	}
 	for key := range f.storageStatus {
-		if _, err := os.Stat(filepath.Join(o.Dir, "files", key+".part")); !os.IsNotExist(err) {
-			t.Fatalf("%s.part: %v", key, err)
+		if got := readFile(t, filepath.Join(o.Dir, "files", key+".part")); got != "seg" {
+			t.Fatalf("%s.part = %q", key, got)
 		}
 	}
 	f.mu.Lock()
 	f.storageStatus = nil
+	f.ranges = nil
 	f.mu.Unlock()
 	s, err = Run(t.Context(), o)
+	if got := strings.Join(f.ranges, ","); got != "bytes=3-,bytes=3-,bytes=3-" {
+		t.Fatalf("resume ranges = %q", got)
+	}
 	if err != nil || s.Downloaded != 3 || s.Skipped != 1 {
 		t.Fatalf("summary=%+v err=%v", s, err)
 	}
@@ -317,6 +321,8 @@ func TestRunStopsOnFatalResponses(t *testing.T) {
 		refresh        bool
 	}{
 		{"storage unauthorized", 401, 0, false},
+		{"storage timeout", 408, 0, false},
+		{"storage rate limited", 429, 0, false},
 		{"storage unavailable", 503, 0, false},
 		{"metadata unauthorized", 0, 401, false},
 		{"failed refresh", 403, 0, true},
@@ -332,6 +338,26 @@ func TestRunStopsOnFatalResponses(t *testing.T) {
 			if _, err := Run(t.Context(), options(f, t.TempDir())); err == nil {
 				t.Fatal("expected fatal error")
 			}
+			switch test.storage {
+			case 408, 429, 503:
+				if f.storageGets != 4 {
+					t.Fatalf("got %d storage requests, want 4", f.storageGets)
+				}
+			}
 		})
+	}
+}
+
+func TestRunLogsEarlierOmissionsOnFatalError(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("a", "a/source", "original")
+	f.addObject("b", "b/source", "rest")
+	f.storageStatus = map[string]int{"a/source": 410, "b/source": 401}
+	o := options(f, t.TempDir())
+	o.Parallel = 1
+	_, err := Run(t.Context(), o)
+	log := o.Log.(*bytes.Buffer).String()
+	if err == nil || !strings.Contains(log, "Title a") || !strings.Contains(log, "410") {
+		t.Fatalf("err=%v log=%s", err, log)
 	}
 }
