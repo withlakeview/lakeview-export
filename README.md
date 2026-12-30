@@ -67,7 +67,8 @@ If Lakeview skips processed files, `download` prints one line per affected video
 
 - **Calls to the Lakeview API** are tried again after a rate limit (429), a server error (5xx) or a dropped connection, up to 5 times. After a 429 the tool waits the number of seconds in `Retry-After`, or 10 seconds without one.
 - **File downloads from storage** go on from where they stopped after a dropped connection, a timeout (408), a rate limit (429) or a server error (5xx). After 3 retries without progress, the run stops. An expired download link is replaced with a fresh one.
-- **Deleted videos** are skipped if Lakeview answers 404 for the video's details. If storage answers 404, the tool re-reads the export. It treats the file as deleted and removes its `.part` file only if Lakeview no longer lists it. Otherwise it tries the fresh link once. After a second 404, the tool lists the file as missing and keeps the partial download.
+- **Deleted videos** are skipped if Lakeview answers 404 for the video's details, or if a file disappears from the export when the tool reads it again for fresh links. The tool removes partial downloads for deleted files. If the new read lists the video as skipped instead, it counts as one of Lakeview's skips above.
+- **A storage 404** makes the tool read the export again. If Lakeview no longer lists the file, it counts as deleted. Otherwise the tool tries the fresh link once. After a second 404, it lists the file as missing and keeps the partial download.
 - **Refused files and video details** are skipped too. This includes a storage 403 after two fresh links, other storage refusals such as 400 or 410, and a 4xx when reading a video's details (except 401, 404 and 429). The tool keeps each refused file’s `.part` file so the next run can resume it.
 - **A saved export that failed, was cancelled or is gone** is replaced with a new export by itself.
 
