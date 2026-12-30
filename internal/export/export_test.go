@@ -414,3 +414,34 @@ func TestRunReportsVideoArchivedDuringRefresh(t *testing.T) {
 		t.Fatalf("saved=%v err=%v", saved, err)
 	}
 }
+
+func TestRunReportsMissingFileStillListedByLakeview(t *testing.T) {
+	f := newFakeLakeview(t)
+	const key = "a/source"
+	f.addObject("a", key, "original")
+	f.addObject("b", "b/source", "rest")
+	f.storageStatus = map[string]int{key: 404}
+	o := options(f, t.TempDir())
+	savePart(t, o.Dir, key, "orig")
+
+	s, err := Run(t.Context(), o)
+	if err != nil || s.Downloaded != 1 || s.Gone != 0 || len(s.Omissions) != 1 || !s.HasRefusals() {
+		t.Fatalf("summary=%+v err=%v", s, err)
+	}
+	item := s.Omissions[0]
+	if !s.HasMissing() || !item.Missing || item.Key != key || item.Deleted || item.Reason != "storage has no file that Lakeview still lists (404)" {
+		t.Fatalf("unexpected omission: %+v", item)
+	}
+	if f.polls != 2 || f.storageGetsByKey[key] != 2 {
+		t.Fatalf("polls=%d storage gets=%v", f.polls, f.storageGetsByKey)
+	}
+	if got := readFile(t, filepath.Join(o.Dir, "files", key+".part")); got != "orig" {
+		t.Fatalf("partial file = %q", got)
+	}
+	if sums := readFile(t, filepath.Join(o.Dir, "SHA256SUMS")); strings.Contains(sums, key) {
+		t.Fatal(sums)
+	}
+	if log := o.Log.(*bytes.Buffer).String(); !strings.Contains(log, "Title a") || !strings.Contains(log, "404") {
+		t.Fatal(log)
+	}
+}

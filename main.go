@@ -111,11 +111,19 @@ func download(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Run the same command again to resume.")
 		return 1
 	}
-	if summary.HasRefusals() {
-		fmt.Fprintln(stderr, "Some files or video details were refused. The rest was downloaded. Run the same command again to retry those refusals.")
-		return 1
+	if !summary.HasRefusals() {
+		return 0
 	}
-	return 0
+	if summary.HasMissing() {
+		fmt.Fprintln(stderr, "Storage had no copy of some files Lakeview still lists, so this export is incomplete. Run the command again with --new to list the library afresh; files already downloaded are kept. If the same files are still missing, write to support@withlakeview.com.")
+	}
+	for _, item := range summary.Omissions {
+		if !item.Deleted && !item.Missing {
+			fmt.Fprintln(stderr, "Some files or video details were refused. The rest was downloaded. Run the same command again to retry those refusals.")
+			break
+		}
+	}
+	return 1
 }
 
 func verify(args []string, stdout, stderr io.Writer) int {

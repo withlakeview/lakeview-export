@@ -63,15 +63,16 @@ The originals and the files you uploaded always come. Captions, transcripts, pos
 
 ## Errors and retries
 
-If Lakeview skips processed files, `download` prints one line per affected video. For example, an archived video has no renditions. Its generated assets are still available if you requested them. The `skipped` list in `export.json` records each video ID, title and reason. These skips do not change the exit code. Running the command again only helps if the video changes.
+If Lakeview skips processed files, `download` prints one line per affected video. The `skipped` list in `export.json` records each video ID, title and reason. These skips do not change the exit code. They are Lakeview's settled answer. For example, an archived video has no renditions, but you still get the originals and uploaded files you requested. Running again cannot change them, and a scheduled backup that ended with code 1 on every run for them would hide the failures that need you.
 
 - **Calls to the Lakeview API** are tried again after a rate limit (429), a server error (5xx) or a dropped connection, up to 5 times. After a 429 the tool waits the number of seconds in `Retry-After`, or 10 seconds without one.
 - **File downloads from storage** go on from where they stopped after a dropped connection, a timeout (408), a rate limit (429) or a server error (5xx). After 3 retries without progress, the run stops. An expired download link is replaced with a fresh one.
-- **Deleted videos** are skipped if storage or Lakeview answers 404 for a file or video, or if a file disappears from the refreshed export. The tool removes partial downloads for deleted files.
+- **Deleted videos** are skipped if Lakeview answers 404 for the video's details, or if a file disappears from the export when the tool reads it again for fresh links. The tool removes partial downloads for deleted files. If the new read lists the video as skipped instead, it counts as one of Lakeview's skips above.
+- **A storage 404** makes the tool read the export again. If Lakeview no longer lists the file, it counts as deleted. Otherwise the tool tries the fresh link once. After a second 404, it lists the file as missing and keeps the partial download.
 - **Refused files and video details** are skipped too. This includes a storage 403 after two fresh links, other storage refusals such as 400 or 410, and a 4xx when reading a video's details (except 401, 404 and 429). The tool keeps each refused file’s `.part` file so the next run can resume it.
 - **A saved export that failed, was cancelled or is gone** is replaced with a new export by itself.
 
-Even if an error stops the run, the tool lists each affected video once with its title and the reasons. Deletions alone leave the exit code at 0. If anything was refused, the tool exits with code 1. Run the same command again to retry the refusals. Finished files are skipped.
+Even if an error stops the run, the tool lists each affected video once with its title and the reasons. Deletions alone leave the exit code at 0. If any files are missing or anything was refused, the tool exits with code 1. For missing files, the tool tells you to run again with `--new` to list the library afresh. For refusals, run the same command again. Finished files are skipped either way.
 
 A 401 stops the run, as does an error re-reading the export, a disk or checksum error, an unsafe name, or a network or server error that persists after retries. These errors exit with code 1. If Lakeview refuses the token, make a new one with both abilities and set `LAKEVIEW_TOKEN` again. A usage mistake or a missing `LAKEVIEW_TOKEN` exits with code 2.
 
