@@ -119,7 +119,7 @@ func download(args []string, stderr io.Writer) int {
 	}
 	for _, item := range summary.Omissions {
 		if !item.Deleted && !item.Missing {
-			fmt.Fprintln(stderr, "Some files or video details were refused. The rest was downloaded. Run the same command again to retry those refusals.")
+			fmt.Fprintln(stderr, "Some files or video details could not be saved. The rest was downloaded. Run the same command again to fetch them anew.")
 			break
 		}
 	}

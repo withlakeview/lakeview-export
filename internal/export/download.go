@@ -177,8 +177,10 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 		return outcome{}, err
 	}
 	if md5ETag.MatchString(etag) && etag != sum {
-		_ = os.Remove(part)
-		return outcome{}, fmt.Errorf("%s: checksum differs from the one storage holds; the file was removed, run again to fetch it anew", obj.Key)
+		if err := os.Remove(part); err != nil {
+			return outcome{}, err
+		}
+		return omit("checksum differs from the one storage holds", false)
 	}
 	if err := os.Rename(part, path); err != nil {
 		return outcome{}, err

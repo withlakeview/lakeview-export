@@ -135,3 +135,38 @@ func TestDownloadReportsMissingFile(t *testing.T) {
 		t.Fatalf("code=%d log=%s", code, &log)
 	}
 }
+
+func TestDownloadContinuesAfterAChecksumMismatch(t *testing.T) {
+	t.Setenv("LAKEVIEW_TOKEN", "token")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/exports":
+			fmt.Fprintf(w, `{"data":{"id":"exp","attributes":{"status":"succeeded","manifest":{
+				"videos":[{"id":"a","title":"My video"}],
+				"objects":[{"video_id":"a","key":"a/bad","url":"http://%s/bad"},
+				           {"video_id":"a","key":"a/good","url":"http://%s/good"}]
+			}}}}`, r.Host, r.Host)
+		case "/v1/videos/a":
+			io.WriteString(w, `{"data":{"id":"a"}}`)
+		case "/bad":
+			w.Header().Set("ETag", strings.Repeat("0", 32))
+			io.WriteString(w, "bad")
+		case "/good":
+			io.WriteString(w, "good")
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("LAKEVIEW_URL", server.URL)
+	dir := t.TempDir()
+	var log bytes.Buffer
+	code := run([]string{"download", "--parallel", "1", "--to", dir}, io.Discard, &log)
+	sums, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	if code != 1 || err != nil || !strings.Contains(string(sums), "files/a/good") || strings.Contains(string(sums), "files/a/bad") {
+		t.Fatalf("code=%d sums=%q err=%v log=%s", code, sums, err, &log)
+	}
+	if !strings.Contains(log.String(), "checksum") || !strings.Contains(log.String(), "Run the same command again") || strings.Contains(log.String(), "--new") {
+		t.Fatalf("log=%s", &log)
+	}
+}

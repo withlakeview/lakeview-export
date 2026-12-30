@@ -183,10 +183,13 @@ func TestRunRejectsAFileWhoseETagDoesNotMatch(t *testing.T) {
 	f.addObject("vid_a", "vid_a/source.mp4", "original")
 	dir := t.TempDir()
 
-	_, err := Run(context.Background(), options(f, dir))
+	s, err := Run(t.Context(), options(f, dir))
 
-	if err == nil || !strings.Contains(err.Error(), "checksum") {
-		t.Fatalf("err = %v", err)
+	if err != nil || !s.HasRefusals() || s.HasMissing() || len(s.Omissions) != 1 || !strings.Contains(s.Omissions[0].Reason, "checksum") {
+		t.Fatalf("summary=%+v err=%v", s, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "files", "vid_a", "source.mp4.part")); !os.IsNotExist(err) {
+		t.Fatal("corrupt partial file left behind")
 	}
 	if _, statErr := os.Stat(filepath.Join(dir, "files", "vid_a", "source.mp4")); !os.IsNotExist(statErr) {
 		t.Fatal("a corrupt file must not be kept under its final name")
