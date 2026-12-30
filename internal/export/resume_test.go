@@ -123,14 +123,14 @@ func TestRunRefreshesTheMetadataAfterAnInterruptedNewExport(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.titleTail = " (renamed)"
-	f.badETag = "00000000000000000000000000000000"
+	f.storageStatus = map[string]int{"vid_b/source.mp4": 500}
 	f.addObject("vid_b", "vid_b/source.mp4", "new video")
 	o := options(f, dir)
 	o.New = true
 	if _, err := Run(context.Background(), o); err == nil {
-		t.Fatal("expected the --new run to stop on the bad checksum")
+		t.Fatal("expected the --new run to stop on persistent storage errors")
 	}
-	f.badETag = ""
+	f.storageStatus = nil
 
 	if _, err := Run(context.Background(), options(f, dir)); err != nil {
 		t.Fatal(err)

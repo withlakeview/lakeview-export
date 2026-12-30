@@ -183,10 +183,13 @@ func TestRunRejectsAFileWhoseETagDoesNotMatch(t *testing.T) {
 	f.addObject("vid_a", "vid_a/source.mp4", "original")
 	dir := t.TempDir()
 
-	_, err := Run(context.Background(), options(f, dir))
+	s, err := Run(t.Context(), options(f, dir))
 
-	if err == nil || !strings.Contains(err.Error(), "checksum") {
-		t.Fatalf("err = %v", err)
+	if err != nil || !s.HasRefusals() || s.HasMissing() || len(s.Omissions) != 1 || !strings.Contains(s.Omissions[0].Reason, "checksum") {
+		t.Fatalf("summary=%+v err=%v", s, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "files", "vid_a", "source.mp4.part")); !os.IsNotExist(err) {
+		t.Fatal("corrupt partial file left behind")
 	}
 	if _, statErr := os.Stat(filepath.Join(dir, "files", "vid_a", "source.mp4")); !os.IsNotExist(statErr) {
 		t.Fatal("a corrupt file must not be kept under its final name")
@@ -285,7 +288,35 @@ func TestRunContinuesPastRefusedFilesAndRetriesThemNextTime(t *testing.T) {
 	}
 }
 
-func TestRunCountsMissingKeyAsDeleted(t *testing.T) {
+func TestRunDownloadsReplacementOnRefresh(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("a", "a/old", "original")
+	f.addObject("a", "a/new", "trimmed")
+	f.omitOnRefresh = "a/old"
+	f.addOnRefresh = "a/new"
+	f.storageStatus = map[string]int{"a/old": 404}
+	o := options(f, t.TempDir())
+
+	s, err := Run(t.Context(), o)
+	if err != nil || s.Downloaded != 1 || s.Gone != 1 || len(s.Omissions) != 1 || s.Omissions[0].Key != "a/old" {
+		t.Fatalf("summary=%+v err=%v log=%s", s, err, o.Log)
+	}
+	if got := readFile(t, filepath.Join(o.Dir, "files", "a", "new")); got != "trimmed" {
+		t.Fatalf("replacement = %q", got)
+	}
+	if got := readFile(t, filepath.Join(o.Dir, "SHA256SUMS")); got != sha("trimmed")+"  files/a/new\n" {
+		t.Fatalf("SHA256SUMS = %q", got)
+	}
+	var m lakeview.Manifest
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(o.Dir, "export.json"))), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Counts.Objects != 1 || len(m.Objects) != 1 || m.Objects[0].Key != "a/new" || m.Objects[0].URL != "" {
+		t.Fatalf("manifest = %+v", m)
+	}
+}
+
+func TestRunReportsAFileNoLongerInTheExport(t *testing.T) {
 	f := newFakeLakeview(t)
 	f.addObject("a", "a/source", "original")
 	f.addObject("b", "b/source", "rest")
@@ -296,6 +327,9 @@ func TestRunCountsMissingKeyAsDeleted(t *testing.T) {
 	s, err := Run(t.Context(), o)
 	if err != nil || s.Gone != 1 || s.HasRefusals() || s.Downloaded != 1 || !strings.Contains(o.Log.(*bytes.Buffer).String(), "Title a") {
 		t.Fatalf("summary=%+v err=%v log=%s", s, err, o.Log)
+	}
+	if log := o.Log.(*bytes.Buffer).String(); !strings.Contains(log, "1 no longer in the export") || !strings.Contains(log, "no longer in the export (deleted, taken down or replaced)") {
+		t.Fatalf("log=%s", log)
 	}
 	if _, err := os.Stat(filepath.Join(o.Dir, "files", "a/source.part")); !os.IsNotExist(err) {
 		t.Fatal("leftover part")
@@ -390,6 +424,28 @@ func TestRunReportsSkippedVideosAndKeepsThemInManifest(t *testing.T) {
 	}
 }
 
+func TestRunKeepsRefusedFileInManifestAfterRefresh(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("a", "a/720p.ts", "segment")
+	f.expireOnce = true
+	f.noURLOnRefresh = "a/720p.ts"
+	f.skippedOnRefresh = []map[string]string{{"video_id": "a", "title": "Title a", "reason": "video_archived"}}
+	o := options(f, t.TempDir())
+	o.Tiers = []string{"renditions"}
+
+	s, err := Run(t.Context(), o)
+	if err != nil || s.Downloaded != 0 {
+		t.Fatalf("summary=%+v err=%v", s, err)
+	}
+	var m lakeview.Manifest
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(o.Dir, "export.json"))), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Counts.Objects != 1 || len(m.Objects) != 1 || m.Objects[0].Key != "a/720p.ts" {
+		t.Fatalf("manifest = %+v", m)
+	}
+}
+
 func TestRunReportsVideoArchivedDuringRefresh(t *testing.T) {
 	f := newFakeLakeview(t)
 	f.addObject("a", "a/720p.ts", "segment")
@@ -443,5 +499,48 @@ func TestRunReportsMissingFileStillListedByLakeview(t *testing.T) {
 	}
 	if log := o.Log.(*bytes.Buffer).String(); !strings.Contains(log, "Title a") || !strings.Contains(log, "404") {
 		t.Fatal(log)
+	}
+}
+
+func TestRunDropsListedObjectWithoutURL(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("a", "a/source", "original")
+	f.expireOnce = true
+	f.noURLOnRefresh = "a/source"
+	o := options(f, t.TempDir())
+
+	s, err := Run(t.Context(), o)
+	if err != nil || s.Gone != 1 {
+		t.Fatalf("summary=%+v err=%v", s, err)
+	}
+	var m lakeview.Manifest
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(o.Dir, "export.json"))), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Counts.Objects != 0 || len(m.Objects) != 0 {
+		t.Fatalf("manifest = %+v", m)
+	}
+}
+
+func TestRunRecordsReplacementBeforeStopping(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("a", "a/old", "original")
+	f.addObject("b", "b/source", "other")
+	f.addObject("a", "a/new", "trimmed")
+	f.omitOnRefresh = "a/old"
+	f.addOnRefresh = "a/new"
+	f.storageStatus = map[string]int{"a/old": 404, "b/source": 401}
+	o := options(f, t.TempDir())
+	o.Parallel = 1
+
+	if _, err := Run(t.Context(), o); err == nil {
+		t.Fatal("expected storage error")
+	}
+	var m lakeview.Manifest
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(o.Dir, "export.json"))), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Counts.Objects != 2 || len(m.Objects) != 2 || m.Objects[1].Key != "a/new" {
+		t.Fatalf("manifest = %+v", m)
 	}
 }

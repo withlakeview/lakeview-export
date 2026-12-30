@@ -50,12 +50,12 @@ type Summary struct {
 	Omissions                 []Omission
 }
 
-// Omission describes a file or Video details omitted after a refusal, deletion or storage 404.
+// Omission explains why a file or Video details were left out.
 type Omission struct {
 	VideoID, Title string
 	Key            string // empty for Video details
 	Reason         string
-	Deleted        bool // Lakeview confirmed the deletion
+	Deleted        bool // Video details returned 404 or the file left the export
 	Missing        bool // storage returned 404 twice for a file Lakeview still lists
 }
 
@@ -69,7 +69,7 @@ func (s Summary) HasMissing() bool {
 	return false
 }
 
-// HasRefusals reports any non-deleted omission, including missing files.
+// HasRefusals reports omissions that need another run, including missing files.
 func (s Summary) HasRefusals() bool {
 	for _, item := range s.Omissions {
 		if !item.Deleted {
@@ -94,8 +94,8 @@ func (s *Summary) logOmissions(w io.Writer) {
 	}
 }
 
-// Run starts or resumes an export into o.Dir. It records refusals, missing files
-// and deletions in the summary and continues. Other errors stop the run, which can be resumed.
+// Run starts or resumes an export into o.Dir. It records omissions in the summary
+// and continues. Other errors stop the run, which can be resumed.
 func Run(ctx context.Context, o Options) (Summary, error) {
 	if o.Parallel < 1 {
 		o.Parallel = 1
@@ -122,8 +122,7 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 	m.Skipped = urls.skipped
 	logSkipped(o.Log, m.Skipped)
 
-	// Keys and ids come from the server. Every one is checked before the first byte is written,
-	// so a bad one can't leave a half-written export behind.
+	// Check the initial keys and IDs before writing the manifest.
 	for _, obj := range m.Objects {
 		if _, err := localPath(o.Dir, "files", obj.Key); err != nil {
 			return Summary{}, err
@@ -144,7 +143,19 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 	}
 	summary, err := downloadAll(ctx, o, exp, sums, urls)
 	defer summary.logOmissions(o.Log)
-	if len(urls.skipped) > len(m.Skipped) {
+	if urls.gen > 0 || summary.Gone > 0 {
+		deleted := make(map[string]bool)
+		for _, item := range summary.Omissions {
+			if item.Deleted {
+				deleted[item.Key] = true
+			}
+		}
+		// Keep files already downloaded even if a later read stopped listing them.
+		m.Objects = slices.DeleteFunc(m.Objects, func(obj lakeview.Object) bool {
+			_, listed := urls.urls[obj.Key]
+			return (!listed || deleted[obj.Key]) && !sums.has("files/"+obj.Key)
+		})
+		m.Counts.Objects = len(m.Objects)
 		logSkipped(o.Log, urls.skipped[len(m.Skipped):])
 		m.Skipped = urls.skipped
 		err = errors.Join(err, writeManifest(o.Dir, m))
@@ -161,7 +172,7 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 	if err := writeState(o.Dir, state); err != nil {
 		return summary, err
 	}
-	fmt.Fprintf(o.Log, "done: %d downloaded, %d already there, %d deleted since the export was built, %d videos\n", summary.Downloaded, summary.Skipped, summary.Gone, len(m.Videos))
+	fmt.Fprintf(o.Log, "done: %d downloaded, %d already there, %d no longer in the export, %d videos\n", summary.Downloaded, summary.Skipped, summary.Gone, len(m.Videos))
 	return summary, nil
 }
 
@@ -186,7 +197,10 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 	defer cancel()
 
 	objects := exp.Manifest.Objects
-	jobs := make(chan lakeview.Object)
+	queued := make(map[string]bool, len(objects))
+	for _, obj := range objects {
+		queued[obj.Key] = true
+	}
 	titles := make(map[string]string, len(exp.Manifest.Videos))
 	for _, v := range exp.Manifest.Videos {
 		titles[v.ID] = v.Title
@@ -198,48 +212,68 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 	var errOnce sync.Once
 	var wg sync.WaitGroup
 
-	for range o.Parallel {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for obj := range jobs {
-				outcome, err := downloadObject(ctx, o, urls, sums, obj)
-				if err != nil {
-					errOnce.Do(func() { firstErr = err; cancel() })
-					continue
-				}
-				mu.Lock()
-				switch {
-				case outcome.refused:
-				case outcome.skipped:
-					summary.Skipped++
-				case outcome.reason != "":
-					if outcome.deleted {
-						summary.Gone++
+	for start := 0; start < len(objects); {
+		gen := urls.gen
+		jobs := make(chan lakeview.Object)
+		for range o.Parallel {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for obj := range jobs {
+					outcome, err := downloadObject(ctx, o, urls, sums, obj)
+					if err != nil {
+						errOnce.Do(func() { firstErr = err; cancel() })
+						continue
 					}
-					summary.Omissions = append(summary.Omissions, Omission{
-						VideoID: obj.VideoID, Title: titles[obj.VideoID], Key: obj.Key,
-						Reason: outcome.reason, Deleted: outcome.deleted, Missing: outcome.missing,
-					})
-				default:
-					summary.Downloaded++
+					mu.Lock()
+					switch {
+					case outcome.refused:
+					case outcome.skipped:
+						summary.Skipped++
+					case outcome.reason != "":
+						if outcome.deleted {
+							summary.Gone++
+						}
+						summary.Omissions = append(summary.Omissions, Omission{
+							VideoID: obj.VideoID, Title: titles[obj.VideoID], Key: obj.Key,
+							Reason: outcome.reason, Deleted: outcome.deleted, Missing: outcome.missing,
+						})
+					default:
+						summary.Downloaded++
+					}
+					finished++
+					fmt.Fprintf(o.Log, "[%d/%d] %s\n", finished, len(objects), obj.Key)
+					mu.Unlock()
 				}
-				finished++
-				fmt.Fprintf(o.Log, "[%d/%d] %s\n", finished, len(objects), obj.Key)
-				mu.Unlock()
+			}()
+		}
+	send:
+		for _, obj := range objects[start:] {
+			select {
+			case jobs <- obj:
+			case <-ctx.Done():
+				break send
 			}
-		}()
-	}
-send:
-	for _, obj := range objects {
-		select {
-		case jobs <- obj:
-		case <-ctx.Done():
-			break send
+		}
+		close(jobs)
+		wg.Wait()
+		if gen == urls.gen {
+			break
+		}
+
+		// A replacement can introduce new keys while we refresh the links.
+		start = len(objects)
+		for _, obj := range urls.objects {
+			if !queued[obj.Key] {
+				queued[obj.Key] = true
+				objects = append(objects, obj)
+			}
+		}
+		if ctx.Err() != nil {
+			break
 		}
 	}
-	close(jobs)
-	wg.Wait()
+	exp.Manifest.Objects = objects
 
 	if firstErr == nil {
 		firstErr = ctx.Err()

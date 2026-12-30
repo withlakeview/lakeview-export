@@ -118,3 +118,50 @@ func TestClientReadsWhyAnExportFailed(t *testing.T) {
 		t.Fatalf("export = %+v, err = %v", exp, err)
 	}
 }
+
+func TestCreateExportRetriesOnlyAnInFlightConflict(t *testing.T) {
+	var keys []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		w.WriteHeader(http.StatusConflict)
+		if len(keys) == 1 {
+			w.Write([]byte(`{"errors":[{"code":"idempotency_conflict_in_flight"}]}`))
+			return
+		}
+		w.Write([]byte(`{"errors":[{"code":"other","detail":"Conflict"},{"code":"idempotency_conflict_in_flight"}]}`))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "tok")
+	var waited []time.Duration
+	c.Sleep = func(_ context.Context, d time.Duration) error { waited = append(waited, d); return nil }
+
+	_, err := c.CreateExport(t.Context(), nil)
+	if !IsStatus(err, 409) || !strings.Contains(err.Error(), "Conflict") || len(keys) != 2 || keys[0] == "" || keys[0] != keys[1] || len(waited) != 1 || waited[0] != 2*time.Second {
+		t.Fatalf("keys=%v waited=%v err=%v", keys, waited, err)
+	}
+}
+
+func TestCreateExportSucceedsAfterInFlightConflict(t *testing.T) {
+	var keys []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/exports" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		if len(keys) == 1 {
+			w.WriteHeader(http.StatusConflict)
+			w.Write([]byte(`{"errors":[{"code":"idempotency_conflict_in_flight"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"data":{"type":"exports","id":"exp_1","attributes":{"status":"queued"}}}`))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "tok")
+	c.Sleep = func(context.Context, time.Duration) error { return nil }
+
+	exp, err := c.CreateExport(t.Context(), nil)
+	if err != nil || exp.ID != "exp_1" || exp.Status != "queued" || len(keys) != 2 || keys[0] == "" || keys[0] != keys[1] {
+		t.Fatalf("export=%+v keys=%v err=%v", exp, keys, err)
+	}
+}

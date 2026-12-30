@@ -37,6 +37,7 @@ type urlSource struct {
 
 	mu      sync.Mutex
 	gen     int
+	objects []lakeview.Object
 	urls    map[string]string
 	refused map[string]bool
 	seen    map[string]bool
@@ -59,6 +60,7 @@ func (s *urlSource) set(m *lakeview.Manifest) {
 			s.skipped = append(s.skipped, video)
 		}
 	}
+	s.objects = m.Objects
 	s.urls = make(map[string]string, len(m.Objects))
 	for _, obj := range m.Objects {
 		s.urls[obj.Key] = obj.URL
@@ -115,7 +117,7 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 
 	part := path + ".part"
 	omit := func(reason string, deleted bool) (outcome, error) {
-		// A deleted Video's partial files can never be resumed.
+		// Partial files outside the export cannot be resumed.
 		if deleted {
 			if err := os.Remove(part); err != nil && !os.IsNotExist(err) {
 				return outcome{}, err
@@ -131,7 +133,7 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 			if refusedVideo {
 				return outcome{refused: true}, nil
 			}
-			return omit("deleted (file no longer in the export)", true)
+			return omit("no longer in the export (deleted, taken down or replaced)", true)
 		}
 		before := fileSize(part)
 		etag, err = fetchInto(ctx, signed, part)
@@ -177,8 +179,10 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 		return outcome{}, err
 	}
 	if md5ETag.MatchString(etag) && etag != sum {
-		_ = os.Remove(part)
-		return outcome{}, fmt.Errorf("%s: checksum differs from the one storage holds; the file was removed, run again to fetch it anew", obj.Key)
+		if err := os.Remove(part); err != nil {
+			return outcome{}, err
+		}
+		return omit("checksum differs from the one storage holds", false)
 	}
 	if err := os.Rename(part, path); err != nil {
 		return outcome{}, err

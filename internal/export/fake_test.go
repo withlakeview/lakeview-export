@@ -39,6 +39,8 @@ type fakeLakeview struct {
 	storageStatus    map[string]int
 	videoStatus      map[string]int
 	omitOnRefresh    string
+	noURLOnRefresh   string
+	addOnRefresh     string
 	skippedOnRefresh []map[string]string
 	goneVideos       map[string]bool // Videos that answer 404, deleted after the export was built
 	// ignoreRangeStart answers a Range request with the whole file as a 206, as a broken proxy would
@@ -141,6 +143,9 @@ func (f *fakeLakeview) writeExport(w http.ResponseWriter, id, status string) {
 		f.generation++
 		var objects []map[string]any
 		for _, key := range f.keys {
+			if f.generation == 1 && key == f.addOnRefresh {
+				continue
+			}
 			videoID := strings.SplitN(key, "/", 2)[0]
 			if f.generation > 1 && (key == f.omitOnRefresh || f.goneVideos[videoID]) {
 				continue
@@ -149,6 +154,9 @@ func (f *fakeLakeview) writeExport(w http.ResponseWriter, id, status string) {
 				"video_id": videoID, "kind": "source", "type": nil, "language": nil, "key": key,
 				"url": fmt.Sprintf("%s/storage/%d/%s?X-Amz-Signature=secret", f.server.URL, f.generation, key),
 			})
+			if f.generation > 1 && key == f.noURLOnRefresh {
+				objects[len(objects)-1]["url"] = ""
+			}
 		}
 		var videos []map[string]any
 		for _, v := range f.videos {
@@ -157,11 +165,11 @@ func (f *fakeLakeview) writeExport(w http.ResponseWriter, id, status string) {
 			}
 			videos = append(videos, map[string]any{"id": v, "title": "Title " + v, "description": nil})
 		}
-		attrs["rollup"] = map[string]any{"videos": len(f.videos), "objects": len(f.keys)}
+		attrs["rollup"] = map[string]any{"videos": len(f.videos), "objects": len(objects)}
 		attrs["poll_after_seconds"] = nil
 		manifest := map[string]any{
 			"export":  map[string]any{"scope": "library", "tiers": []string{"assets"}, "expires_in_seconds": 3600},
-			"counts":  map[string]any{"videos": len(f.videos), "objects": len(f.keys)},
+			"counts":  map[string]any{"videos": len(f.videos), "objects": len(objects)},
 			"videos":  videos,
 			"objects": objects,
 		}
