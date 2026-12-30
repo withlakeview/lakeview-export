@@ -23,7 +23,7 @@ import (
 const DefaultBaseURL = "https://withlakeview.com/api"
 
 // The exports rate limit is per token and per minute, so a few waits are enough to get through
-// it. The same number of tries covers a dropped connection or a 5xx during a deploy.
+// it. The same number of tries covers a dropped connection, a 5xx or an in-flight conflict.
 const maxWaits = 5
 
 type Client struct {
@@ -182,16 +182,18 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, idemp
 			}
 			continue
 		}
-		if resp.StatusCode >= 500 && waits < maxWaits {
+		if resp.StatusCode < 300 {
+			return raw, nil
+		}
+		code, detail := errorCodeAndDetail(raw)
+		inFlight := resp.StatusCode == http.StatusConflict && code == "idempotency_conflict_in_flight"
+		if (resp.StatusCode >= 500 || inFlight) && waits < maxWaits {
 			if err := c.Sleep(ctx, backoff(waits)); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		if resp.StatusCode >= 300 {
-			return nil, &APIError{Status: resp.StatusCode, Detail: errorDetail(raw)}
-		}
-		return raw, nil
+		return nil, &APIError{Status: resp.StatusCode, Detail: detail}
 	}
 }
 
@@ -229,24 +231,25 @@ func decodeExport(raw []byte) (Export, error) {
 	return exp, nil
 }
 
-func errorDetail(raw []byte) string {
+func errorCodeAndDetail(raw []byte) (string, string) {
 	var doc struct {
 		Errors []struct {
+			Code   string `json:"code"`
 			Title  string `json:"title"`
 			Detail string `json:"detail"`
 		} `json:"errors"`
 		Message string `json:"message"`
 	}
 	if json.Unmarshal(raw, &doc) != nil {
-		return ""
+		return "", ""
 	}
 	if len(doc.Errors) > 0 {
 		if doc.Errors[0].Detail != "" {
-			return doc.Errors[0].Detail
+			return doc.Errors[0].Code, doc.Errors[0].Detail
 		}
-		return doc.Errors[0].Title
+		return doc.Errors[0].Code, doc.Errors[0].Title
 	}
-	return doc.Message
+	return "", doc.Message
 }
 
 func retryAfter(header string) time.Duration {
@@ -256,7 +259,7 @@ func retryAfter(header string) time.Duration {
 	return 10 * time.Second
 }
 
-// backoff is the wait before the next try after a dropped connection or a 5xx.
+// backoff is the wait before the next try after a dropped connection, a 5xx or an in-flight conflict.
 func backoff(waits int) time.Duration {
 	return time.Duration(waits+1) * 2 * time.Second
 }

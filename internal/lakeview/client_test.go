@@ -118,3 +118,25 @@ func TestClientReadsWhyAnExportFailed(t *testing.T) {
 		t.Fatalf("export = %+v, err = %v", exp, err)
 	}
 }
+
+func TestCreateExportRetriesOnlyAnInFlightConflict(t *testing.T) {
+	var keys []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		w.WriteHeader(http.StatusConflict)
+		if len(keys) == 1 {
+			w.Write([]byte(`{"errors":[{"code":"idempotency_conflict_in_flight"}]}`))
+			return
+		}
+		w.Write([]byte(`{"errors":[{"code":"other","detail":"Conflict"},{"code":"idempotency_conflict_in_flight"}]}`))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "tok")
+	var waited []time.Duration
+	c.Sleep = func(_ context.Context, d time.Duration) error { waited = append(waited, d); return nil }
+
+	_, err := c.CreateExport(t.Context(), nil)
+	if !IsStatus(err, 409) || !strings.Contains(err.Error(), "Conflict") || len(keys) != 2 || keys[0] == "" || keys[0] != keys[1] || len(waited) != 1 || waited[0] != 2*time.Second {
+		t.Fatalf("keys=%v waited=%v err=%v", keys, waited, err)
+	}
+}
