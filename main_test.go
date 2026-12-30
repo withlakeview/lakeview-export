@@ -87,7 +87,7 @@ func TestDownloadReportsOmissions(t *testing.T) {
 		status, code int
 		message      string
 	}{
-		{"refused", 403, 1, "rest was downloaded"},
+		{"refused", 403, 1, "The rest was downloaded. Run the same command again to retry."},
 		{"deleted", 404, 0, "deleted"},
 		{"unauthorized", 401, 1, "Run the same command again to resume"},
 	} {
