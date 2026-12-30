@@ -14,8 +14,8 @@ import (
 )
 
 var (
-	errExpired = errors.New("the download URL expired")
-	errGone    = errors.New("storage no longer holds the file")
+	errExpired  = errors.New("the download URL expired")
+	errNotFound = errors.New("storage has no file at this address")
 )
 
 type storageRefusal int
@@ -89,7 +89,7 @@ func fetchInto(ctx context.Context, signed, part string) (string, error) {
 	case resp.StatusCode == http.StatusForbidden:
 		return "", errExpired
 	case resp.StatusCode == http.StatusNotFound:
-		return "", errGone
+		return "", errNotFound
 	case resp.StatusCode == http.StatusUnauthorized:
 		return "", fmt.Errorf("storage answered %d", resp.StatusCode)
 	case resp.StatusCode == http.StatusRequestTimeout, resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode >= 500:

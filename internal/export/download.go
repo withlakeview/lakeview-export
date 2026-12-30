@@ -28,8 +28,8 @@ const (
 // and is no checksum, so it is not compared.
 var md5ETag = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// urlSource hands out the manifest's signed URLs and re-reads the export when they expire.
-// gen counts the re-reads. When several downloads hit the same expiry, only the first one
+// urlSource hands out the manifest's signed URLs and re-reads the export on storage 403 or 404.
+// gen counts the re-reads. When several downloads need fresh URLs, only the first one
 // re-reads the export; the others see gen has moved on and use the fresh URLs.
 type urlSource struct {
 	client *lakeview.Client
@@ -93,6 +93,7 @@ type outcome struct {
 	skipped bool // already there
 	refused bool // left out by Lakeview, which the skipped list reports
 	deleted bool
+	missing bool
 	reason  string // empty for a finished file
 }
 
@@ -122,6 +123,7 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 		}
 		return outcome{reason: reason, deleted: deleted}, nil
 	}
+	var checked404 bool
 	var etag string
 	for refetches, retries := 0, 0; ; {
 		signed, gen, refusedVideo := urls.get(obj)
@@ -136,9 +138,6 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 		if err == nil {
 			break
 		}
-		if errors.Is(err, errGone) {
-			return omit("deleted", true)
-		}
 		// The caps are for a file that makes no progress. A long download that keeps moving may
 		// drop and outlive its URL many times.
 		if fileSize(part) > before {
@@ -146,6 +145,14 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 		}
 		var refused storageRefusal
 		switch {
+		case errors.Is(err, errNotFound):
+			if checked404 {
+				return outcome{missing: true, reason: "storage has no file that Lakeview still lists (404)"}, nil
+			}
+			checked404 = true
+			if err := urls.refresh(ctx, gen); err != nil {
+				return outcome{}, err
+			}
 		case errors.Is(err, errExpired) && refetches < maxRefetchesPerObject:
 			refetches++
 			if err := urls.refresh(ctx, gen); err != nil {

@@ -44,21 +44,23 @@ type fakeLakeview struct {
 	// ignoreRangeStart answers a Range request with the whole file as a 206, as a broken proxy would
 	ignoreRangeStart bool
 
-	creates      int
-	createBodies []string
-	idemKeys     []string
-	polls        int
-	storageGets  int
-	ranges       []string
-	authHeaders  []string
+	creates          int
+	createBodies     []string
+	idemKeys         []string
+	polls            int
+	storageGets      int
+	storageGetsByKey map[string]int
+	ranges           []string
+	authHeaders      []string
 }
 
 func newFakeLakeview(t *testing.T) *fakeLakeview {
 	f := &fakeLakeview{
-		files:     map[string][]byte{},
-		statuses:  []string{"succeeded"},
-		known:     map[string]bool{"exp_1": true},
-		failedIDs: map[string]bool{},
+		files:            map[string][]byte{},
+		storageGetsByKey: map[string]int{},
+		statuses:         []string{"succeeded"},
+		known:            map[string]bool{"exp_1": true},
+		failedIDs:        map[string]bool{},
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.server.Close)
@@ -139,10 +141,10 @@ func (f *fakeLakeview) writeExport(w http.ResponseWriter, id, status string) {
 		f.generation++
 		var objects []map[string]any
 		for _, key := range f.keys {
-			if f.generation > 1 && key == f.omitOnRefresh {
+			videoID := strings.SplitN(key, "/", 2)[0]
+			if f.generation > 1 && (key == f.omitOnRefresh || f.goneVideos[videoID]) {
 				continue
 			}
-			videoID := strings.SplitN(key, "/", 2)[0]
 			objects = append(objects, map[string]any{
 				"video_id": videoID, "kind": "source", "type": nil, "language": nil, "key": key,
 				"url": fmt.Sprintf("%s/storage/%d/%s?X-Amz-Signature=secret", f.server.URL, f.generation, key),
@@ -150,6 +152,9 @@ func (f *fakeLakeview) writeExport(w http.ResponseWriter, id, status string) {
 		}
 		var videos []map[string]any
 		for _, v := range f.videos {
+			if f.generation > 1 && f.goneVideos[v] {
+				continue
+			}
 			videos = append(videos, map[string]any{"id": v, "title": "Title " + v, "description": nil})
 		}
 		attrs["rollup"] = map[string]any{"videos": len(f.videos), "objects": len(f.keys)}
@@ -176,6 +181,7 @@ func (f *fakeLakeview) serveStorage(w http.ResponseWriter, r *http.Request) {
 	f.storageGets++
 	rest := strings.TrimPrefix(r.URL.Path, "/storage/")
 	genStr, key, _ := strings.Cut(rest, "/")
+	f.storageGetsByKey[key]++
 	gen, _ := strconv.Atoi(genStr)
 	if code := f.storageStatus[key]; code != 0 {
 		w.WriteHeader(code)

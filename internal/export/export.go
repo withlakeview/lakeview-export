@@ -50,15 +50,26 @@ type Summary struct {
 	Omissions                 []Omission
 }
 
-// Omission describes a file or Video details skipped after a refusal or deletion.
+// Omission describes a file or Video details omitted after a refusal, deletion or storage 404.
 type Omission struct {
 	VideoID, Title string
 	Key            string // empty for Video details
 	Reason         string
-	Deleted        bool
+	Deleted        bool // Lakeview confirmed the deletion
+	Missing        bool // storage returned 404 twice for a file Lakeview still lists
 }
 
-// HasRefusals reports whether storage or Lakeview refused any files or Video details.
+// HasMissing reports whether storage lacked a file Lakeview still listed.
+func (s Summary) HasMissing() bool {
+	for _, item := range s.Omissions {
+		if item.Missing {
+			return true
+		}
+	}
+	return false
+}
+
+// HasRefusals reports any non-deleted omission, including missing files.
 func (s Summary) HasRefusals() bool {
 	for _, item := range s.Omissions {
 		if !item.Deleted {
@@ -83,8 +94,8 @@ func (s *Summary) logOmissions(w io.Writer) {
 	}
 }
 
-// Run starts or resumes an export into o.Dir. It records refusals and deletions
-// in the summary and continues. Other errors stop the run, which can be resumed.
+// Run starts or resumes an export into o.Dir. It records refusals, missing files
+// and deletions in the summary and continues. Other errors stop the run, which can be resumed.
 func Run(ctx context.Context, o Options) (Summary, error) {
 	if o.Parallel < 1 {
 		o.Parallel = 1
@@ -208,7 +219,7 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 					}
 					summary.Omissions = append(summary.Omissions, Omission{
 						VideoID: obj.VideoID, Title: titles[obj.VideoID], Key: obj.Key,
-						Reason: outcome.reason, Deleted: outcome.deleted,
+						Reason: outcome.reason, Deleted: outcome.deleted, Missing: outcome.missing,
 					})
 				default:
 					summary.Downloaded++

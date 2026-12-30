@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -106,5 +107,31 @@ func TestDownloadReportsOmissions(t *testing.T) {
 				t.Fatalf("code=%d log=%s", code, &log)
 			}
 		})
+	}
+}
+
+func TestDownloadReportsMissingFile(t *testing.T) {
+	t.Setenv("LAKEVIEW_TOKEN", "token")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/exports", "/v1/exports/exp":
+			fmt.Fprintf(w, `{"data":{"id":"exp","attributes":{"status":"succeeded","manifest":{
+				"videos":[{"id":"a","title":"My video"}],
+				"objects":[{"video_id":"a","key":"a/source","url":"http://%s/storage"}]
+			}}}}`, r.Host)
+		case "/v1/videos/a":
+			io.WriteString(w, `{"data":{"id":"a"}}`)
+		case "/storage":
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("LAKEVIEW_URL", server.URL)
+	var log bytes.Buffer
+	code := run([]string{"download", "--to", t.TempDir()}, io.Discard, &log)
+	if code != 1 || !strings.Contains(log.String(), "--new") || strings.Contains(log.String(), "rest was downloaded") {
+		t.Fatalf("code=%d log=%s", code, &log)
 	}
 }
