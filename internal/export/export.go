@@ -50,12 +50,12 @@ type Summary struct {
 	Omissions                 []Omission
 }
 
-// Omission describes a file or Video details omitted after a refusal, deletion or storage 404.
+// Omission explains why a file or Video details were left out.
 type Omission struct {
 	VideoID, Title string
 	Key            string // empty for Video details
 	Reason         string
-	Deleted        bool // Lakeview confirmed the deletion
+	Deleted        bool // Video details returned 404 or the file left the export
 	Missing        bool // storage returned 404 twice for a file Lakeview still lists
 }
 
@@ -69,7 +69,7 @@ func (s Summary) HasMissing() bool {
 	return false
 }
 
-// HasRefusals reports any non-deleted omission, including missing files.
+// HasRefusals reports omissions that need another run, including missing files.
 func (s Summary) HasRefusals() bool {
 	for _, item := range s.Omissions {
 		if !item.Deleted {
@@ -94,8 +94,8 @@ func (s *Summary) logOmissions(w io.Writer) {
 	}
 }
 
-// Run starts or resumes an export into o.Dir. It records refusals, missing files
-// and deletions in the summary and continues. Other errors stop the run, which can be resumed.
+// Run starts or resumes an export into o.Dir. It records omissions in the summary
+// and continues. Other errors stop the run, which can be resumed.
 func Run(ctx context.Context, o Options) (Summary, error) {
 	if o.Parallel < 1 {
 		o.Parallel = 1
@@ -161,7 +161,7 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 	if err := writeState(o.Dir, state); err != nil {
 		return summary, err
 	}
-	fmt.Fprintf(o.Log, "done: %d downloaded, %d already there, %d deleted since the export was built, %d videos\n", summary.Downloaded, summary.Skipped, summary.Gone, len(m.Videos))
+	fmt.Fprintf(o.Log, "done: %d downloaded, %d already there, %d no longer in the export, %d videos\n", summary.Downloaded, summary.Skipped, summary.Gone, len(m.Videos))
 	return summary, nil
 }
 

@@ -73,7 +73,7 @@ If Lakeview skips processed files, `download` prints one line per affected video
 - **A checksum mismatch** makes the tool discard the partial file and continue with the other files. The run exits with code 1. Run the same command again to download the file from the start.
 - **A saved export that failed, was cancelled or is gone** is replaced with a new export by itself.
 
-Even if an error stops the run, the tool lists each affected video once with its title and the reasons. Deletions alone leave the exit code at 0. If any files are missing or anything was refused, the tool exits with code 1. For missing files, the tool tells you to run again with `--new` to list the library afresh. For refusals, run the same command again. Finished files are skipped either way.
+Even if an error stops the run, the tool lists each affected video once with its title and the reasons. The tool still exits with code 0 if the only omissions are files that left the export or video details that returned 404. If any files are missing or anything was refused, the tool exits with code 1. For missing files, the tool tells you to run again with `--new` to list the library afresh. For refusals, run the same command again. Finished files are skipped either way.
 
 A 401 stops the run, as does an error re-reading the export, a disk error, an unsafe name, or a network or server error that persists after retries. These errors exit with code 1. If Lakeview refuses the token, make a new one with both abilities and set `LAKEVIEW_TOKEN` again. A usage mistake or a missing `LAKEVIEW_TOKEN` exits with code 2.
 

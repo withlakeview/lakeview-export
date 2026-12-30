@@ -300,6 +300,9 @@ func TestRunCountsMissingKeyAsDeleted(t *testing.T) {
 	if err != nil || s.Gone != 1 || s.HasRefusals() || s.Downloaded != 1 || !strings.Contains(o.Log.(*bytes.Buffer).String(), "Title a") {
 		t.Fatalf("summary=%+v err=%v log=%s", s, err, o.Log)
 	}
+	if log := o.Log.(*bytes.Buffer).String(); !strings.Contains(log, "1 no longer in the export") || !strings.Contains(log, "no longer in the export (deleted, taken down or replaced)") {
+		t.Fatalf("log=%s", log)
+	}
 	if _, err := os.Stat(filepath.Join(o.Dir, "files", "a/source.part")); !os.IsNotExist(err) {
 		t.Fatal("leftover part")
 	}

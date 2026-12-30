@@ -115,7 +115,7 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 
 	part := path + ".part"
 	omit := func(reason string, deleted bool) (outcome, error) {
-		// A deleted Video's partial files can never be resumed.
+		// Partial files outside the export cannot be resumed.
 		if deleted {
 			if err := os.Remove(part); err != nil && !os.IsNotExist(err) {
 				return outcome{}, err
@@ -131,7 +131,7 @@ func downloadObject(ctx context.Context, o Options, urls *urlSource, sums *sumsF
 			if refusedVideo {
 				return outcome{refused: true}, nil
 			}
-			return omit("deleted (file no longer in the export)", true)
+			return omit("no longer in the export (deleted, taken down or replaced)", true)
 		}
 		before := fileSize(part)
 		etag, err = fetchInto(ctx, signed, part)
