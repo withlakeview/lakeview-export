@@ -288,7 +288,35 @@ func TestRunContinuesPastRefusedFilesAndRetriesThemNextTime(t *testing.T) {
 	}
 }
 
-func TestRunCountsMissingKeyAsDeleted(t *testing.T) {
+func TestRunDownloadsReplacementOnRefresh(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("a", "a/old", "original")
+	f.addObject("a", "a/new", "trimmed")
+	f.omitOnRefresh = "a/old"
+	f.addOnRefresh = "a/new"
+	f.storageStatus = map[string]int{"a/old": 404}
+	o := options(f, t.TempDir())
+
+	s, err := Run(t.Context(), o)
+	if err != nil || s.Downloaded != 1 || s.Gone != 1 || len(s.Omissions) != 1 || s.Omissions[0].Key != "a/old" {
+		t.Fatalf("summary=%+v err=%v log=%s", s, err, o.Log)
+	}
+	if got := readFile(t, filepath.Join(o.Dir, "files", "a", "new")); got != "trimmed" {
+		t.Fatalf("replacement = %q", got)
+	}
+	if got := readFile(t, filepath.Join(o.Dir, "SHA256SUMS")); got != sha("trimmed")+"  files/a/new\n" {
+		t.Fatalf("SHA256SUMS = %q", got)
+	}
+	var m lakeview.Manifest
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(o.Dir, "export.json"))), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Counts.Objects != 1 || len(m.Objects) != 1 || m.Objects[0].Key != "a/new" || m.Objects[0].URL != "" {
+		t.Fatalf("manifest = %+v", m)
+	}
+}
+
+func TestRunReportsAFileNoLongerInTheExport(t *testing.T) {
 	f := newFakeLakeview(t)
 	f.addObject("a", "a/source", "original")
 	f.addObject("b", "b/source", "rest")
@@ -393,6 +421,28 @@ func TestRunReportsSkippedVideosAndKeepsThemInManifest(t *testing.T) {
 	var saved struct{ Skipped []map[string]string }
 	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(o.Dir, "export.json"))), &saved); err != nil || !reflect.DeepEqual(saved.Skipped, f.skipped) {
 		t.Fatalf("saved=%v err=%v", saved, err)
+	}
+}
+
+func TestRunKeepsRefusedFileInManifestAfterRefresh(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("a", "a/720p.ts", "segment")
+	f.expireOnce = true
+	f.noURLOnRefresh = "a/720p.ts"
+	f.skippedOnRefresh = []map[string]string{{"video_id": "a", "title": "Title a", "reason": "video_archived"}}
+	o := options(f, t.TempDir())
+	o.Tiers = []string{"renditions"}
+
+	s, err := Run(t.Context(), o)
+	if err != nil || s.Downloaded != 0 {
+		t.Fatalf("summary=%+v err=%v", s, err)
+	}
+	var m lakeview.Manifest
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(o.Dir, "export.json"))), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Counts.Objects != 1 || len(m.Objects) != 1 || m.Objects[0].Key != "a/720p.ts" {
+		t.Fatalf("manifest = %+v", m)
 	}
 }
 

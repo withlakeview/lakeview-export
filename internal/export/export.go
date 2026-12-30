@@ -122,8 +122,7 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 	m.Skipped = urls.skipped
 	logSkipped(o.Log, m.Skipped)
 
-	// Keys and ids come from the server. Every one is checked before the first byte is written,
-	// so a bad one can't leave a half-written export behind.
+	// Check the initial keys and IDs before writing the manifest.
 	for _, obj := range m.Objects {
 		if _, err := localPath(o.Dir, "files", obj.Key); err != nil {
 			return Summary{}, err
@@ -144,7 +143,13 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 	}
 	summary, err := downloadAll(ctx, o, exp, sums, urls)
 	defer summary.logOmissions(o.Log)
-	if len(urls.skipped) > len(m.Skipped) {
+	if urls.gen > 0 {
+		// Keep files already downloaded even if a later read stopped listing them.
+		m.Objects = slices.DeleteFunc(m.Objects, func(obj lakeview.Object) bool {
+			_, listed := urls.urls[obj.Key]
+			return !listed && !sums.has("files/"+obj.Key)
+		})
+		m.Counts.Objects = len(m.Objects)
 		logSkipped(o.Log, urls.skipped[len(m.Skipped):])
 		m.Skipped = urls.skipped
 		err = errors.Join(err, writeManifest(o.Dir, m))
@@ -186,7 +191,7 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 	defer cancel()
 
 	objects := exp.Manifest.Objects
-	jobs := make(chan lakeview.Object)
+	queued := make(map[string]bool, len(objects))
 	titles := make(map[string]string, len(exp.Manifest.Videos))
 	for _, v := range exp.Manifest.Videos {
 		titles[v.ID] = v.Title
@@ -198,48 +203,65 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 	var errOnce sync.Once
 	var wg sync.WaitGroup
 
-	for range o.Parallel {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for obj := range jobs {
-				outcome, err := downloadObject(ctx, o, urls, sums, obj)
-				if err != nil {
-					errOnce.Do(func() { firstErr = err; cancel() })
-					continue
-				}
-				mu.Lock()
-				switch {
-				case outcome.refused:
-				case outcome.skipped:
-					summary.Skipped++
-				case outcome.reason != "":
-					if outcome.deleted {
-						summary.Gone++
+	for start := 0; start < len(objects); {
+		gen := urls.gen
+		jobs := make(chan lakeview.Object)
+		for range o.Parallel {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for obj := range jobs {
+					outcome, err := downloadObject(ctx, o, urls, sums, obj)
+					if err != nil {
+						errOnce.Do(func() { firstErr = err; cancel() })
+						continue
 					}
-					summary.Omissions = append(summary.Omissions, Omission{
-						VideoID: obj.VideoID, Title: titles[obj.VideoID], Key: obj.Key,
-						Reason: outcome.reason, Deleted: outcome.deleted, Missing: outcome.missing,
-					})
-				default:
-					summary.Downloaded++
+					mu.Lock()
+					switch {
+					case outcome.refused:
+					case outcome.skipped:
+						summary.Skipped++
+					case outcome.reason != "":
+						if outcome.deleted {
+							summary.Gone++
+						}
+						summary.Omissions = append(summary.Omissions, Omission{
+							VideoID: obj.VideoID, Title: titles[obj.VideoID], Key: obj.Key,
+							Reason: outcome.reason, Deleted: outcome.deleted, Missing: outcome.missing,
+						})
+					default:
+						summary.Downloaded++
+					}
+					finished++
+					fmt.Fprintf(o.Log, "[%d/%d] %s\n", finished, len(objects), obj.Key)
+					mu.Unlock()
 				}
-				finished++
-				fmt.Fprintf(o.Log, "[%d/%d] %s\n", finished, len(objects), obj.Key)
-				mu.Unlock()
+			}()
+		}
+	send:
+		for _, obj := range objects[start:] {
+			queued[obj.Key] = true
+			select {
+			case jobs <- obj:
+			case <-ctx.Done():
+				break send
 			}
-		}()
-	}
-send:
-	for _, obj := range objects {
-		select {
-		case jobs <- obj:
-		case <-ctx.Done():
-			break send
+		}
+		close(jobs)
+		wg.Wait()
+		if ctx.Err() != nil || gen == urls.gen {
+			break
+		}
+
+		// A replacement can introduce new keys while we refresh the links.
+		start = len(objects)
+		for _, obj := range urls.objects {
+			if !queued[obj.Key] {
+				objects = append(objects, obj)
+			}
 		}
 	}
-	close(jobs)
-	wg.Wait()
+	exp.Manifest.Objects = objects
 
 	if firstErr == nil {
 		firstErr = ctx.Err()

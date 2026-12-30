@@ -37,6 +37,7 @@ type urlSource struct {
 
 	mu      sync.Mutex
 	gen     int
+	objects []lakeview.Object
 	urls    map[string]string
 	refused map[string]bool
 	seen    map[string]bool
@@ -59,6 +60,7 @@ func (s *urlSource) set(m *lakeview.Manifest) {
 			s.skipped = append(s.skipped, video)
 		}
 	}
+	s.objects = m.Objects
 	s.urls = make(map[string]string, len(m.Objects))
 	for _, obj := range m.Objects {
 		s.urls[obj.Key] = obj.URL
