@@ -143,11 +143,17 @@ func Run(ctx context.Context, o Options) (Summary, error) {
 	}
 	summary, err := downloadAll(ctx, o, exp, sums, urls)
 	defer summary.logOmissions(o.Log)
-	if urls.gen > 0 {
+	if urls.gen > 0 || summary.Gone > 0 {
+		deleted := make(map[string]bool)
+		for _, item := range summary.Omissions {
+			if item.Deleted {
+				deleted[item.Key] = true
+			}
+		}
 		// Keep files already downloaded even if a later read stopped listing them.
 		m.Objects = slices.DeleteFunc(m.Objects, func(obj lakeview.Object) bool {
 			_, listed := urls.urls[obj.Key]
-			return !listed && !sums.has("files/"+obj.Key)
+			return (!listed || deleted[obj.Key]) && !sums.has("files/"+obj.Key)
 		})
 		m.Counts.Objects = len(m.Objects)
 		logSkipped(o.Log, urls.skipped[len(m.Skipped):])
@@ -192,6 +198,9 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 
 	objects := exp.Manifest.Objects
 	queued := make(map[string]bool, len(objects))
+	for _, obj := range objects {
+		queued[obj.Key] = true
+	}
 	titles := make(map[string]string, len(exp.Manifest.Videos))
 	for _, v := range exp.Manifest.Videos {
 		titles[v.ID] = v.Title
@@ -240,7 +249,6 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 		}
 	send:
 		for _, obj := range objects[start:] {
-			queued[obj.Key] = true
 			select {
 			case jobs <- obj:
 			case <-ctx.Done():
@@ -249,7 +257,7 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 		}
 		close(jobs)
 		wg.Wait()
-		if ctx.Err() != nil || gen == urls.gen {
+		if gen == urls.gen {
 			break
 		}
 
@@ -257,8 +265,12 @@ func downloadAll(ctx context.Context, o Options, exp lakeview.Export, sums *sums
 		start = len(objects)
 		for _, obj := range urls.objects {
 			if !queued[obj.Key] {
+				queued[obj.Key] = true
 				objects = append(objects, obj)
 			}
+		}
+		if ctx.Err() != nil {
+			break
 		}
 	}
 	exp.Manifest.Objects = objects

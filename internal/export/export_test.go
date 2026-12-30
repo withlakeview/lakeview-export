@@ -501,3 +501,46 @@ func TestRunReportsMissingFileStillListedByLakeview(t *testing.T) {
 		t.Fatal(log)
 	}
 }
+
+func TestRunDropsListedObjectWithoutURL(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("a", "a/source", "original")
+	f.expireOnce = true
+	f.noURLOnRefresh = "a/source"
+	o := options(f, t.TempDir())
+
+	s, err := Run(t.Context(), o)
+	if err != nil || s.Gone != 1 {
+		t.Fatalf("summary=%+v err=%v", s, err)
+	}
+	var m lakeview.Manifest
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(o.Dir, "export.json"))), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Counts.Objects != 0 || len(m.Objects) != 0 {
+		t.Fatalf("manifest = %+v", m)
+	}
+}
+
+func TestRunRecordsReplacementBeforeStopping(t *testing.T) {
+	f := newFakeLakeview(t)
+	f.addObject("a", "a/old", "original")
+	f.addObject("b", "b/source", "other")
+	f.addObject("a", "a/new", "trimmed")
+	f.omitOnRefresh = "a/old"
+	f.addOnRefresh = "a/new"
+	f.storageStatus = map[string]int{"a/old": 404, "b/source": 401}
+	o := options(f, t.TempDir())
+	o.Parallel = 1
+
+	if _, err := Run(t.Context(), o); err == nil {
+		t.Fatal("expected storage error")
+	}
+	var m lakeview.Manifest
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(o.Dir, "export.json"))), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Counts.Objects != 2 || len(m.Objects) != 2 || m.Objects[1].Key != "a/new" {
+		t.Fatalf("manifest = %+v", m)
+	}
+}
