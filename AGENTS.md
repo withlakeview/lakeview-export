@@ -11,4 +11,4 @@ The command-line tool that downloads a Lakeview export. `README.md` covers how t
 
 If the wrong fire is likelier or worse than the case, do not build the guard. A guard against a credible case for private media, money, data or playback still ships, and the three lines make it precise. A PR without such a guard writes none of this.
 
-Fail closed is decided case by case by the owner, in `engine-wiki/decisions/`. Do not extend it to another case by analogy. Where no decision covers a case, weigh it with the three lines.
+Fail closed is decided case by case by the owner, in `phoenix-lakeview/decisions/`. Do not extend it to another case by analogy. Where no decision covers a case, weigh it with the three lines.
